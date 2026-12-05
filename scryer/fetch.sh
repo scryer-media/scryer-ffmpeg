@@ -7,7 +7,9 @@
 # default .build/deps/src, and fails unless the tree's commit is the
 # recorded one. An existing clone is checked, not fetched again. With names,
 # only those; otherwise every source for the platform. container is the GPU
-# user space the container image adds to the linux set.
+# user space the container image adds to the linux set. Sources for platform
+# mold-vendor are never fetched here: linux/toolchain.sh mold-vendor fetches
+# them with Cargo.
 
 set -eu
 
@@ -35,6 +37,7 @@ only=" $* "
 
 mkdir -p "$src_dir"
 grep -v '^[[:space:]]*\(#\|$\)' "$here/sources.txt" | while read -r name url tag commit plats _; do
+    [ "$plats" != mold-vendor ] || continue
     if [ "$only" != "  " ]; then
         case "$only" in *" $name "*) ;; *) continue ;; esac
     elif [ "$platform" != all ] && [ "$plats" != all ]; then

@@ -5,13 +5,22 @@
 #   scryer/linux/toolchain.sh [--src-dir DIR] [--prefix DIR] [--build-root DIR]
 #                             [--jobs N] [NAME]...
 #
-# NAME is gcc, mold or llvm; by default all three, in that order (mold and
-# LLVM are built by the new GCC, and LLVM is linked with mold).
+# NAME is gcc, mold or llvm; by default all three, in that order (mold's C
+# parts and LLVM are built by the new GCC, and LLVM is linked with mold).
+# mold-vendor goes before them and is never run by default.
 #
+#   mold-vendor  the one step with network access. Downloads the Rust
+#         release sources.txt pins and checks its SHA-256, runs cargo vendor
+#         --locked on mold's own Cargo.lock into SRC/mold-vendor, and checks
+#         that the git trees Cargo fetched are the commits sources.txt
+#         records. The source folder must be writable.
 #   gcc   C and C++ only. clang links its libstdc++, libgcc and C runtime
 #         start files; the plugin-api.h it installs builds LLVM's linker
 #         plugin.
-#   mold  the linker. libstdc++ linked static.
+#   mold  the linker, for x86-64 only, built by Cargo offline from
+#         SRC/mold-vendor. Rust is unpacked from the checked tarball into the
+#         build tree and removed with it; nothing of it is installed. The new
+#         GCC compiles mold's C parts and links the executable.
 #   llvm  clang, the LLVMgold.so linker plugin mold loads for link-time
 #         optimisation, and llvm-ar, llvm-nm and llvm-ranlib, which index
 #         bitcode archive members. X86 only; release; no tests or docs. The
@@ -21,13 +30,14 @@
 # clang finds the new GCC through PREFIX/bin/x86_64-unknown-linux-gnu.cfg,
 # and builds non-PIE executables by default, as GCC does.
 #
-# Sources come from fetch.sh --platform toolchain (default .build/deps/src).
+# Sources come from fetch.sh --platform toolchain, and mold's crates and the
+# Rust release from mold-vendor (default .build/deps/src).
 # The prefix defaults to /opt/scryer-toolchain, where linux/Dockerfile's
 # image looks for it. Build trees go under --build-root, default
 # .build/toolchain-build, and each is removed once its output is installed.
 # Memory bounds --jobs for llvm: compiling clang took more than 8 GB at 12
 # jobs and fitted at 6.
-# Runs in linux/Dockerfile's image, with no network.
+# Runs in linux/Dockerfile's image, with no network except mold-vendor.
 
 set -eu
 
@@ -58,6 +68,47 @@ src_of() {
     echo "$d"
 }
 
+# The url, tag and commit of NAME's line in sources.txt.
+pin() {
+    p=$(grep -v '^[[:space:]]*\(#\|$\)' "$here/../sources.txt" | awk -v n="$1" '$1 == n { print $2, $3, $4; exit }')
+    [ -n "$p" ] || { echo "$1: not in sources.txt" >&2; exit 1; }
+    echo "$p"
+}
+
+# The Rust release tarball, kept with the sources, and its check against the
+# SHA-256 sources.txt records in its commit column.
+rust_tarball() {
+    set -- $(pin rust)
+    echo "$src_dir/${1##*/}"
+}
+check_rust() {
+    set -- $(pin rust)
+    want=${3#sha256:}
+    got=$(sha256sum "$(rust_tarball)" | cut -d' ' -f1)
+    if [ "$got" != "$want" ]; then
+        echo "rust: $(rust_tarball) has sha256 $got, expected $want" >&2
+        exit 1
+    fi
+}
+
+# rustc, Cargo and the x86-64 standard library from the checked tarball,
+# installed in DIR.
+install_rust() {
+    check_rust
+    set -- "$1" $(pin rust)
+    base=$(basename "$2" .tar.xz)
+    rm -rf "$1" "$1.unpack"
+    mkdir -p "$1.unpack"
+    tar -xJf "$(rust_tarball)" -C "$1.unpack" "$base/install.sh" "$base/components" \
+        "$base/rust-installer-version" "$base/rustc" "$base/cargo" \
+        "$base/rust-std-x86_64-unknown-linux-gnu"
+    "$1.unpack/$base/install.sh" --prefix="$1" --disable-ldconfig \
+        --components=rustc,cargo,rust-std-x86_64-unknown-linux-gnu > /dev/null
+    rm -rf "$1.unpack"
+    "$1/bin/rustc" --version
+    "$1/bin/cargo" --version
+}
+
 # GCC's target triple and major version, as its install folders name them.
 gcc_triple=x86_64-pc-linux-gnu
 
@@ -79,17 +130,73 @@ build_gcc() {
     rm -rf "$b"
 }
 
+# The commit Cargo checked out at DIR, which must be NAME's in sources.txt.
+check_checkout() {
+    set -- "$1" "$2" $(pin "$2")
+    got=$(git -C "$1" rev-parse HEAD)
+    if [ "$got" != "$5" ]; then
+        echo "$2: Cargo checked out $got at $1, expected $5" >&2
+        exit 1
+    fi
+    echo "$2 $4 $got"
+}
+
+build_mold_vendor() {
+    s=$(src_of mold)
+    t=$(rust_tarball)
+    if [ ! -f "$t" ]; then
+        set -- $(pin rust)
+        curl -fsSL --proto '=https' --tlsv1.2 -o "$t.part" "$1"
+        mv "$t.part" "$t"
+    fi
+    r="$build_root/rust"
+    home="$build_root/cargo-home"
+    v="$src_dir/mold-vendor"
+    install_rust "$r"
+    rm -rf "$home" "$v"
+    CARGO_HOME=$home "$r/bin/cargo" vendor --locked --manifest-path "$s/Cargo.toml" "$v" > /dev/null
+    # Cargo checks mimalloc_rust out once, at the commit Cargo.lock names,
+    # with the two submodules that commit records.
+    set -- "$home"/git/checkouts/mimalloc_rust-*/*
+    if [ $# -ne 1 ] || [ ! -d "$1" ]; then
+        echo "mimalloc_rust: expected one Cargo checkout, found: $*" >&2
+        exit 1
+    fi
+    check_checkout "$1" mimalloc_rust
+    check_checkout "$1/libmimalloc-sys/c_src/mimalloc/v2" mimalloc-v2
+    check_checkout "$1/libmimalloc-sys/c_src/mimalloc/v3" mimalloc-v3
+    rm -rf "$home" "$r"
+}
+
 build_mold() {
     s=$(src_of mold)
+    v="$src_dir/mold-vendor"
+    [ -d "$v" ] || { echo "mold: no crates at $v; run toolchain.sh mold-vendor" >&2; exit 1; }
     b="$build_root/mold"
+    r="$b/rust"
     rm -rf "$b"
-    cmake -S "$s" -B "$b" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-        "-DCMAKE_INSTALL_PREFIX=$prefix" \
-        "-DCMAKE_C_COMPILER=$prefix/bin/gcc" "-DCMAKE_CXX_COMPILER=$prefix/bin/g++" \
-        -DCMAKE_EXE_LINKER_FLAGS=-static-libgcc \
-        -DMOLD_MOSTLY_STATIC=ON -DBUILD_TESTING=OFF
-    cmake --build "$b" -j "$jobs"
-    cmake --install "$b" --strip
+    mkdir -p "$b"
+    install_rust "$r"
+    # Crates come only from the vendored tree, and mimalloc_rust only at the
+    # commit in sources.txt: a lock file that names another fails here.
+    set -- $(pin mimalloc_rust)
+    printf '%s\n' '[source.crates-io]' 'replace-with = "vendored"' '' \
+        "[source.\"git+$1?rev=$3\"]" "git = \"$1\"" "rev = \"$3\"" 'replace-with = "vendored"' '' \
+        '[source.vendored]' "directory = \"$v\"" > "$b/config.toml"
+    CARGO_HOME="$b/cargo-home" CC="$prefix/bin/gcc" \
+        CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER="$prefix/bin/gcc" \
+        CARGO_PROFILE_RELEASE_STRIP=symbols \
+        "$r/bin/cargo" build --release --locked --offline --config "$b/config.toml" \
+        --manifest-path "$s/Cargo.toml" --target-dir "$b/target" -j "$jobs" \
+        -p mold-cli --no-default-features --features x86_64
+    # The layout mold's install-mold.sh makes, without the manual.
+    mkdir -p "$prefix/bin" "$prefix/lib/mold" "$prefix/libexec/mold"
+    install -m 755 "$b/target/release/mold" "$prefix/bin/mold"
+    install -m 755 "$b/target/release/mold-wrapper.so" "$prefix/lib/mold/mold-wrapper.so"
+    strip --strip-unneeded "$prefix/lib/mold/mold-wrapper.so"
+    ln -sf mold "$prefix/bin/ld.mold"
+    ln -sf ../../bin/mold "$prefix/libexec/mold/ld"
+    "$prefix/bin/mold" --version
     rm -rf "$b"
 }
 
@@ -130,10 +237,10 @@ build_llvm() {
 
 for name in "$@"; do
     case "$name" in
-        gcc|mold|llvm) ;;
+        gcc|mold|llvm|mold-vendor) ;;
         *) echo "unknown tool: $name" >&2; exit 2 ;;
     esac
     start=$(date +%s)
-    "build_$name"
+    "build_$(echo "$name" | tr - _)"
     echo "TIME $name $(( $(date +%s) - start ))s ok"
 done

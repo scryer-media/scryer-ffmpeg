@@ -15,7 +15,11 @@
 # not cached.
 #
 # Sources are fetched once per job by scryer/fetch.sh, which checks every
-# pinned commit; the builds themselves run without network access.
+# pinned commit, and in toolchain-gcc mold's crates and the Rust release by
+# toolchain.sh mold-vendor, which checks the pinned commits and hash; the
+# builds themselves run without network access. The toolchain-gcc key covers
+# the Rust release and mold's git sources through their sources.txt lines;
+# mold's crates.io crates are pinned by mold's Cargo.lock at its commit.
 
 name: scryer linux
 
@@ -47,7 +51,7 @@ jobs:
       - name: Cache key
         id: key
         run: |
-          sum=$( { grep -E '^(gcc|mold) ' scryer/sources.txt; cat scryer/linux/toolchain.sh scryer/linux/Dockerfile; } | sha256sum | cut -c1-32)
+          sum=$( { grep -E '^(gcc|mold|rust|mimalloc_rust|mimalloc-v2|mimalloc-v3) ' scryer/sources.txt; cat scryer/linux/toolchain.sh scryer/linux/Dockerfile; } | sha256sum | cut -c1-32)
           echo "key=scryer-toolchain-gcc-$sum" >> "$GITHUB_OUTPUT"
 
       - id: cache
@@ -63,6 +67,13 @@ jobs:
           sh scryer/fetch.sh gcc mold
           docker build -t scryer-ffmpeg-build:ci scryer/linux
           mkdir -p "$RUNNER_TEMP/toolchain" "$RUNNER_TEMP/build"
+          # The Rust release and mold's crates, the one step with network
+          # access; it writes to the source folder only.
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -v "$GITHUB_WORKSPACE:/w/src:ro" -v "$GITHUB_WORKSPACE/.build/deps/src:/w/src/.build/deps/src" \
+            -v "$RUNNER_TEMP/build:/w/build" \
+            scryer-ffmpeg-build:ci sh /w/src/scryer/linux/toolchain.sh \
+            --src-dir /w/src/.build/deps/src --build-root /w/build mold-vendor
           docker run --rm --network none --user "$(id -u):$(id -g)" \
             -v "$GITHUB_WORKSPACE:/w/src:ro" -v "$RUNNER_TEMP/build:/w/build" \
             -v "$RUNNER_TEMP/toolchain:/opt/scryer-toolchain" \

@@ -4,7 +4,8 @@
 #
 # fetch.sh clones each at its tag and fails unless the tree's commit is the
 # one recorded here. Submodules are never fetched. Only these upstreams are
-# used; there is no mirror and no package manager.
+# used; there is no mirror, and the one package manager is Cargo, for the
+# crates mold's own Cargo.lock pins (the last section).
 
 # --- Codec libraries, built static and linked into ffmpeg --------------------
 
@@ -47,4 +48,22 @@ meson https://github.com/mesonbuild/meson.git 1.12.1 70598bb7825f0f804fb31ec2795
 
 gcc https://gcc.gnu.org/git/gcc.git releases/gcc-16.2.0 78d4ac73dd391005b895a6148cd9831e28e1208b toolchain libstdc++, libgcc and the C runtime start files clang links into the Linux builds; the plugin-api.h it installs builds LLVM's linker plugin
 llvm-project https://github.com/llvm/llvm-project.git llvmorg-23.1.7 6532c21545b74e8dbc62183785d397da73e2442e toolchain clang, the LLVMgold.so linker plugin and llvm-ar, llvm-nm and llvm-ranlib: the Linux builds' compiler, link-time optimisation and archiver
-mold https://github.com/rui314/mold.git v2.42.1 9b376bc6a9899d4a16b41777de1f013989459fbc toolchain the Linux builds' linker, the one Scryer's Linux release build uses. The last C++ release: v3.0.0 is a Rust rewrite that builds only with a Rust toolchain and crates from crates.io
+mold https://github.com/rui314/mold.git v3.0.0 8de38c35a2df16a25f7ff87ac3ad07156a925beb toolchain the Linux builds' linker, the one Scryer's Linux release build uses. Written in Rust since v3.0.0; built from the Rust release and the crates in the next section
+
+# --- mold's Rust build, fetched by linux/toolchain.sh mold-vendor ------------
+# fetch.sh skips these (platform mold-vendor). mold-vendor downloads the Rust
+# release and fails unless its SHA-256 is the one in the commit column, then
+# runs cargo vendor --locked on mold's own Cargo.lock into
+# <src-dir>/mold-vendor. Every crates.io crate is the name, version and
+# SHA-256 that Cargo.lock, at the mold commit above, records, and Cargo
+# checks each one. The lock file pins mimalloc_rust by commit; that commit's
+# .gitmodules pins the two mimalloc submodules, which Cargo fetches with it.
+# mold-vendor fails unless the trees Cargo checked out are the commits here.
+# toolchain.sh mold then builds offline from the vendored crates, with Rust
+# unpacked in its build tree only: nothing of Rust is installed in the
+# prefix or in any image. mimalloc_rust has no tag ("-").
+
+rust https://static.rust-lang.org/dist/rust-1.100.1-x86_64-unknown-linux-gnu.tar.xz 1.100.1 sha256:cf0d1dc00dbccc0bc63ec0bdb3da8bafe3e969cb3fbfa36dc5e6205467a50fea mold-vendor rustc, Cargo and the standard library that build mold: the official standalone release, pinned by its published SHA-256
+mimalloc_rust https://github.com/rui314/mimalloc_rust - 3979460494f1cd1e7f936cb8e10f41e927c9f698 mold-vendor mold's allocator crates (mimalloc, libmimalloc-sys), a git dependency in mold's Cargo.lock. No tag; the URL is the one Cargo.lock names
+mimalloc-v2 https://github.com/microsoft/mimalloc v2.3.2 02a2f5df9d7d46d30263b83832eebeeab62dc5fe mold-vendor mimalloc C source, the submodule libmimalloc-sys/c_src/mimalloc/v2 of mimalloc_rust
+mimalloc-v3 https://github.com/microsoft/mimalloc v3.5.3 d4881d338125e1cb7c47ba4cfb398d6f7c0c8d45 mold-vendor mimalloc C source, the submodule libmimalloc-sys/c_src/mimalloc/v3 of mimalloc_rust; the one libmimalloc-sys builds by default
