@@ -26,7 +26,10 @@
 #             at DIR. The standalone builds pass none.
 # This script fetches and builds no dependency; fetch.sh and deps.sh do.
 #
-# Runs on macOS (arm64), Linux (x86_64) and Windows (x86_64, MSYS2 UCRT64).
+# Runs on macOS (arm64), Linux (x86_64) and Windows (x86_64). On Windows it
+# runs in MSYS2's bash with the UCRT64 tools (make, nasm, pkgconf), the MSVC
+# x64 environment imported (vcvars64: INCLUDE, LIB, and rc.exe on PATH) and
+# LLVM's clang, lld-link, llvm-ar and llvm-nm on PATH (build.conf).
 
 set -eu
 
@@ -120,6 +123,9 @@ set -- \
     $components \
     --pkg-config-flags=--static \
     "--extra-version=$(conf EXTRA_VERSION)"
+# The platform's toolchain (Windows: clang and lld-link, MSVC ABI).
+# shellcheck disable=SC2046
+set -- "$@" $(conf "${upper}_TOOLCHAIN")
 # Link-time optimisation, in the mode deps.sh compiled the libraries with.
 lto=$(conf "${upper}_LTO")
 [ -z "$lto" ] || set -- "$@" "--enable-lto=$lto"
@@ -135,11 +141,15 @@ tool=$(conf "${upper}_RANLIB"); [ -z "$tool" ] || set -- "$@" "--ranlib=$tool"
 # path lands in the configuration line the binary prints.
 cflags=$(conf "${upper}_CFLAGS")
 ldflags=$(conf "${upper}_LDFLAGS")
-tool=$(conf "${upper}_LD"); [ -z "$tool" ] || ldflags="-fuse-ld=$tool $ldflags"
-# configure links its library checks before it adds the LTO flags, and the
-# libraries are bitcode: clang hands a linker other than ld64 or lld the LTO
-# plugin only when the link line asks for LTO.
-[ -z "$lto" ] || ldflags="$ldflags -flto=$lto"
+# A linker build.conf names for the platform. configure links its library
+# checks before it adds the LTO flags, and the libraries are bitcode: clang
+# hands a linker other than ld64 or lld the LTO plugin only when the link
+# line asks for LTO.
+tool=$(conf "${upper}_LD")
+if [ -n "$tool" ]; then
+    ldflags="-fuse-ld=$tool $ldflags"
+    [ -z "$lto" ] || ldflags="$ldflags -flto=$lto"
+fi
 [ -z "$rpath" ] || ldflags="$ldflags -Wl,-rpath,$rpath -Wl,--enable-new-dtags"
 
 # Only the private prefix: never a system or package-manager .pc file.
@@ -153,6 +163,18 @@ export PKG_CONFIG_LIBDIR PKG_CONFIG_PATH
 CPATH="$deps_prefix/include"
 LIBRARY_PATH="$deps_prefix/lib"
 export CPATH LIBRARY_PATH
+# clang (MSVC target) and lld-link search INCLUDE and LIB, which the MSVC
+# environment (vcvars64) sets for its own headers and libraries; the private
+# prefix goes first, as a native path.
+if [ "$platform" = windows ]; then
+    if [ -z "${INCLUDE:-}" ] || [ -z "${LIB:-}" ]; then
+        echo "INCLUDE and LIB are not set: import the MSVC environment (vcvars64) first" >&2
+        exit 1
+    fi
+    INCLUDE="$(cygpath -m "$deps_prefix/include");$INCLUDE"
+    LIB="$(cygpath -m "$deps_prefix/lib");$LIB"
+    export INCLUDE LIB
+fi
 
 # Archives carry no member dates, so two builds give the same bytes.
 ZERO_AR_DATE=1
