@@ -2,12 +2,14 @@
 # Build the codec libraries ffmpeg links: static, library only (no command
 # line tools, tests, docs or examples), into a private prefix.
 #
-#   scryer/deps.sh [--src-dir DIR] [--prefix DIR] [--jobs N] [NAME]...
+#   scryer/deps.sh [--src-dir DIR] [--prefix DIR] [--build-root DIR]
+#                  [--jobs N] [NAME]...
 #
 # NAME is one of svtav1, aom, x265, opus, dav1d; all of them by default.
 # Sources come from fetch.sh (default .build/deps/src) and must already be
 # fetched and verified. The prefix defaults to .build/deps/prefix; build.sh
-# reads it with --deps-prefix. Each library's wall time is printed.
+# reads it with --deps-prefix. Build trees go under --build-root, default
+# .build/deps/build. Each library's wall time is printed.
 
 set -eu
 
@@ -15,12 +17,14 @@ here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/.." && pwd)
 src_dir="$root/.build/deps/src"
 prefix="$root/.build/deps/prefix"
+build_root="$root/.build/deps/build"
 jobs=
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --src-dir) src_dir=$2; shift 2 ;;
         --prefix) prefix=$2; shift 2 ;;
+        --build-root) build_root=$2; shift 2 ;;
         --jobs) jobs=$2; shift 2 ;;
         --one) break ;;
         -*) echo "unknown option: $1" >&2; exit 2 ;;
@@ -30,7 +34,6 @@ done
 [ $# -gt 0 ] || set -- svtav1 aom x265 opus dav1d
 [ -n "$jobs" ] || jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
 
-build_root="$root/.build/deps/build"
 mkdir -p "$prefix" "$build_root"
 
 # Every library: release, static, unused sections removable at link time.
@@ -42,6 +45,10 @@ CFLAGS_PATHS="-ffile-prefix-map=$src_dir/= -ffile-prefix-map=$build_root/="
 CFLAGS="$CFLAGS_SECTIONS $CFLAGS_PATHS"
 CXXFLAGS="$CFLAGS_SECTIONS $CFLAGS_PATHS"
 export CFLAGS CXXFLAGS
+# Archives carry no member dates, so two builds give the same bytes.
+ZERO_AR_DATE=1
+SOURCE_DATE_EPOCH=0
+export ZERO_AR_DATE SOURCE_DATE_EPOCH
 # Words without spaces only: callers expand this unquoted.
 cmake_common() {
     echo -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -75,9 +82,15 @@ build_aom() {
     need cmake aom && need ninja aom || return 1
     s=$(src_of aom) || return 1
     b="$build_root/aom"
+    # aom records the source path relative to the build tree in the library
+    # (aom_codec_build_config). A link beside the build tree keeps that
+    # string, and so the binary, the same wherever the folders are.
+    mkdir -p "$build_root"
+    rm -f "$build_root/aom-src"
+    ln -s "$s" "$build_root/aom-src"
     # The encoder only: AV1 sources decode through dav1d.
     # shellcheck disable=SC2046
-    cmake -S "$s" -B "$b" $(cmake_common) \
+    cmake -S "$build_root/aom-src" -B "$b" $(cmake_common) \
         -DENABLE_DOCS=0 -DENABLE_EXAMPLES=0 -DENABLE_TESTS=0 -DENABLE_TESTDATA=0 \
         -DENABLE_TOOLS=0 -DCONFIG_AV1_DECODER=0
     cmake --build "$b" -j "$jobs"
@@ -156,7 +169,7 @@ for name in "$@"; do
         *) echo "unknown library: $name" >&2; exit 2 ;;
     esac
     start=$(date +%s)
-    if sh "$0" --src-dir "$src_dir" --prefix "$prefix" --jobs "$jobs" --one "$name"; then
+    if sh "$0" --src-dir "$src_dir" --prefix "$prefix" --build-root "$build_root" --jobs "$jobs" --one "$name"; then
         echo "TIME $name $(( $(date +%s) - start ))s ok"
     else
         echo "TIME $name $(( $(date +%s) - start ))s FAILED"

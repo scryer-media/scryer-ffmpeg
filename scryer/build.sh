@@ -119,6 +119,11 @@ PKG_CONFIG_LIBDIR="$deps_prefix/lib/pkgconfig"
 PKG_CONFIG_PATH=
 export PKG_CONFIG_LIBDIR PKG_CONFIG_PATH
 
+# Archives carry no member dates, so two builds give the same bytes.
+ZERO_AR_DATE=1
+SOURCE_DATE_EPOCH=0
+export ZERO_AR_DATE SOURCE_DATE_EPOCH
+
 mkdir -p "$build_dir"
 {
     echo "# base $base_tag $base_commit, platform $platform"
