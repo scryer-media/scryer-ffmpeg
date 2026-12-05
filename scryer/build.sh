@@ -1,0 +1,121 @@
+#!/bin/sh
+# Build Scryer's ffmpeg for the transcode worker.
+#
+#   scryer/build.sh [--platform macos|linux|windows] [--build-dir DIR]
+#                   [--external LIB]... [--jobs N] [--configure-only]
+#
+# Configures out of tree from build.conf and components.txt, then builds the
+# ffmpeg program alone. The stripped binary is DIR/ffmpeg; the configure
+# command line is kept in DIR/scryer-configure.txt.
+#
+# --platform  defaults to the host's.
+# --external  enables an external library by its configure name (libsvtav1,
+#             libx264, libopus, ...) and every component in components.txt
+#             that needs it. Its headers and static library must already be
+#             where the compiler finds them; this script fetches nothing.
+
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+src=$(cd "$here/.." && pwd)
+
+platform=
+build_dir="$src/.build"
+externals=
+jobs=
+configure_only=0
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --platform) platform=$2; shift 2 ;;
+        --build-dir) build_dir=$2; shift 2 ;;
+        --external) externals="$externals $2"; shift 2 ;;
+        --jobs) jobs=$2; shift 2 ;;
+        --configure-only) configure_only=1; shift ;;
+        *) echo "unknown option: $1" >&2; exit 2 ;;
+    esac
+done
+
+if [ -z "$platform" ]; then
+    case "$(uname -s)" in
+        Darwin) platform=macos ;;
+        Linux) platform=linux ;;
+        MINGW*|MSYS*|CYGWIN*) platform=windows ;;
+        *) echo "unknown host; pass --platform" >&2; exit 2 ;;
+    esac
+fi
+case "$platform" in
+    macos|linux|windows) ;;
+    *) echo "unknown platform: $platform" >&2; exit 2 ;;
+esac
+
+# build.conf: KEY=value, read literally.
+conf() {
+    sed -n "s/^$1=//p" "$here/build.conf" | head -n 1
+}
+upper=$(echo "$platform" | tr '[:lower:]' '[:upper:]')
+
+base_tag=$(conf BASE_TAG)
+base_commit=$(conf BASE_COMMIT)
+if [ -d "$src/.git" ] && command -v git >/dev/null 2>&1; then
+    if ! git -C "$src" merge-base --is-ancestor "$base_commit" HEAD 2>/dev/null; then
+        echo "this tree does not descend from $base_tag ($base_commit)" >&2
+        exit 1
+    fi
+fi
+
+externals="$(conf COMMON_EXTERNALS) $(conf "${upper}_EXTERNALS") $externals"
+
+# The components for this platform whose library, if any, is enabled.
+components=$(awk -v platform="$platform" -v externals="$externals" '
+    BEGIN { n = split(externals, e, " "); for (i = 1; i <= n; i++) have[e[i]] = 1 }
+    /^[ \t]*(#|$)/ { next }
+    {
+        kind = $1; name = $2; plats = $3; needs = $4
+        if (NF < 5) { printf "components.txt:%d: too few fields\n", NR > "/dev/stderr"; exit 1 }
+        if (plats != "all") {
+            m = split(plats, p, ","); ok = 0
+            for (i = 1; i <= m; i++) if (p[i] == platform) ok = 1
+            if (!ok) next
+        }
+        if (needs != "-" && !(needs in have)) next
+        print "--enable-" kind "=" name
+    }' "$here/components.txt")
+
+ext_flags=
+for e in $externals; do
+    ext_flags="$ext_flags --enable-$e"
+done
+
+set -- \
+    $(conf LICENSE_FLAGS) \
+    $(conf BASE_FLAGS) \
+    $(conf LIBRARY_FLAGS) \
+    $ext_flags \
+    $components \
+    "--extra-version=$(conf EXTRA_VERSION)"
+cflags=$(conf "${upper}_CFLAGS")
+ldflags=$(conf "${upper}_LDFLAGS")
+
+mkdir -p "$build_dir"
+{
+    echo "# base $base_tag $base_commit, platform $platform"
+    echo "$src/configure \\"
+    for a in "$@"; do echo "    $a \\"; done
+    echo "    --extra-cflags=\"$cflags\" \\"
+    echo "    --extra-ldflags=\"$ldflags\""
+} > "$build_dir/scryer-configure.txt"
+
+cd "$build_dir"
+"$src/configure" "$@" --extra-cflags="$cflags" --extra-ldflags="$ldflags"
+
+# Never nonfree.
+grep -q '^#define CONFIG_NONFREE 0' config.h || { echo "nonfree is enabled" >&2; exit 1; }
+
+[ "$configure_only" = 1 ] && exit 0
+
+if [ -z "$jobs" ]; then
+    jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
+fi
+make -j "$jobs" ffmpeg
+echo "built $build_dir/ffmpeg"

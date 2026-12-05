@@ -1,0 +1,207 @@
+# Components of Scryer's ffmpeg build for the transcode worker.
+#
+# One component per line:
+#
+#   <kind> <name> <platforms> <needs> <reason>
+#
+# kind       decoder, encoder, hwaccel, demuxer, muxer, parser, bsf, protocol,
+#            filter, indev (the configure component kinds)
+# name       the configure component name, without its _<kind> suffix
+# platforms  all, or a comma-separated list of macos, linux, windows
+# needs      - when ffmpeg builds it alone; otherwise the external library
+#            (the configure --enable-<name> word) it is built with. A line
+#            whose library is not enabled for the build is left out.
+# reason     why the worker needs it, to the end of the line
+#
+# configure adds what a listed component selects (a muxer's bitstream
+# filters, a decoder's parser and DSP code); those are not listed here.
+# Lines starting with # and blank lines are ignored.
+
+# --- Input: the source arrives over the worker's loopback HTTP server --------
+
+protocol http      all - the link input is http://127.0.0.1:<port>/s/<id> (guard: -protocol_whitelist http,tcp)
+protocol tcp       all - transport under the loopback http input
+protocol file      all - segment outputs, the segment list and probe outputs are files in the run's scratch folder
+protocol pipe      all - the side stream is written to standard output (pipe:1)
+
+# --- Demuxers: link::api::SOURCE_FORMATS, the formats a pass pins with -f -----
+
+demuxer matroska   all - source format matroska (Matroska and WebM)
+demuxer mov        all - source format mov (MP4, MOV, M4V)
+demuxer mpegts     all - source format mpegts (MPEG-TS and Blu-ray M2TS)
+demuxer avi        all - source format avi
+demuxer flv        all - source format flv
+demuxer asf        all - source format asf (WMV, ASF)
+demuxer ogg        all - source format ogg (Ogg, OGM)
+demuxer mxf        all - source format mxf
+demuxer mpegps     all - source format mpeg (MPEG program stream, VOB)
+
+# --- Muxers: guard OUTPUT_FORMATS, and the probe decode output ---------------
+
+muxer matroska     all - every output is Matroska: the side stream and each video segment
+muxer segment      all - video segments cut at forced key frames (guard: -f segment, -segment_format matroska)
+muxer nut          all - the worker's hardware decode probe writes rawvideo to a NUT file (probe.rs)
+
+# --- Probe sources: the worker's own capability probes (probe.rs) ------------
+
+indev lavfi        all - probe encodes and probe samples read -f lavfi sources
+filter color       all - probe encode source: one second of 512x512 black
+filter testsrc2    all - probe decode sample source
+
+# --- Filters: guard FILTERS, plus what ffmpeg inserts or the probes use ------
+
+filter trim        all - guard -vf trim (restart inside a video segment)
+filter atrim       all - guard atrim (Opus restart pre-roll)
+filter asetpts     all - guard asetpts (Opus restart sample snap)
+filter aresample   all - guard aresample to 48 kHz for Opus; also the downmix behind -ac 2
+filter aformat     all - inserted by ffmpeg before every audio encoder
+filter format      all - inserted by ffmpeg before every video encoder; probe -vf format=nv12
+filter scale       all - pixel format conversion ffmpeg inserts when a source format differs from the encoder's
+filter null        all - ffmpeg's default video graph when no -vf is given
+filter anull       all - ffmpeg's default audio graph when no -af is given
+filter hwupload    linux,windows - probe encodes upload software frames to VA-API, QSV and Vulkan devices
+filter hwdownload  all - the hardware decode probe requires frames to arrive on the device
+
+# --- Bitstream filters: guard BSFS -------------------------------------------
+
+bsf noise          all - guard -bsf noise=drop=... drops copied packets before a restart point
+
+# --- Video decoders: what library sources hold -------------------------------
+
+decoder h264       all - H.264 sources
+decoder hevc       all - HEVC sources
+decoder av1        all - AV1 sources through a hardware decoder (ffmpeg's own AV1 decoder decodes only through hwaccel)
+decoder libdav1d   all libdav1d AV1 sources in software
+decoder vp9        all - VP9 sources (WebM, Matroska)
+decoder vp8        all - VP8 sources (WebM)
+decoder mpeg2video all - MPEG-2 sources (DVD, broadcast TS, VOB)
+decoder mpeg1video all - MPEG-1 sources (VCD, old MPEG-PS)
+decoder vc1        all - VC-1 sources (Blu-ray, WMV9 Advanced)
+decoder wmv3       all - WMV9 sources in ASF
+decoder wmv2       all - WMV8 sources in ASF
+decoder wmv1       all - WMV7 sources in ASF
+decoder mpeg4      all - MPEG-4 part 2 sources (DivX, Xvid in AVI)
+decoder msmpeg4v3  all - DivX 3 sources in AVI
+decoder h263       all - H.263 sources in AVI and MOV
+decoder flv        all - Sorenson Spark sources in FLV
+decoder theora     all - Theora sources in Ogg and Matroska
+decoder mjpeg      all - Motion JPEG sources in AVI and MOV
+decoder prores     all - ProRes sources in MOV
+decoder dnxhd      all - DNxHD and DNxHR sources in MOV and MXF
+decoder ffv1       all - FFV1 archival sources in Matroska
+decoder rawvideo   all - uncompressed video in AVI, MOV and MXF
+
+# --- Audio decoders: the track converted to Opus -----------------------------
+
+decoder aac        all - AAC (ADTS, MP4, Matroska)
+decoder aac_latm   all - AAC LATM in broadcast MPEG-TS
+decoder ac3        all - AC-3
+decoder eac3       all - E-AC-3
+decoder dca        all - DTS, DTS-HD (core)
+decoder truehd     all - Dolby TrueHD
+decoder mlp        all - MLP
+decoder flac       all - FLAC
+decoder alac       all - ALAC in MP4 and Matroska
+decoder opus       all - Opus
+decoder vorbis     all - Vorbis
+decoder mp3float   all - MP3
+decoder mp3        all - MP3 (fixed point)
+decoder mp2float   all - MPEG-1 layer II (DVD, broadcast)
+decoder mp2        all - MPEG-1 layer II (fixed point)
+decoder wavpack    all - WavPack in Matroska
+decoder wmav2      all - WMA in ASF
+decoder wmav1      all - WMA v1 in ASF
+decoder wmapro     all - WMA Pro in ASF
+decoder pcm_s16le  all - PCM
+decoder pcm_s16be  all - PCM (MOV)
+decoder pcm_s24le  all - PCM
+decoder pcm_s24be  all - PCM (MOV)
+decoder pcm_s32le  all - PCM
+decoder pcm_f32le  all - PCM float
+decoder pcm_u8     all - PCM 8-bit (AVI)
+decoder pcm_bluray all - Blu-ray LPCM in M2TS
+decoder pcm_dvd    all - DVD LPCM in VOB
+
+# --- Parsers: timestamps and frame boundaries for TS, PS, AVI and copied streams
+
+parser h264        all - H.264 in TS, PS and AVI
+parser hevc        all - HEVC in TS
+parser av1         all - AV1 in TS and Matroska
+parser vp9         all - VP9 in WebM
+parser vp8         all - VP8 in WebM
+parser mpegvideo   all - MPEG-1 and MPEG-2 video
+parser vc1         all - VC-1 in TS
+parser mpeg4video  all - MPEG-4 part 2 in AVI
+parser h263        all - H.263
+parser mjpeg       all - Motion JPEG
+parser dnxhd       all - DNxHD
+parser aac         all - AAC in TS
+parser aac_latm    all - AAC LATM in TS
+parser ac3         all - AC-3 and E-AC-3 in TS and PS
+parser dca         all - DTS in TS and PS
+parser mlp         all - TrueHD and MLP in TS; copied TrueHD units
+parser flac        all - FLAC
+parser opus        all - Opus in TS
+parser vorbis      all - Vorbis
+parser mpegaudio   all - MP3 and MP2
+parser dvbsub      all - DVB subtitles copied from TS
+parser dvdsub      all - DVD subtitles copied from PS
+
+# --- Video encoders -----------------------------------------------------------
+
+encoder rawvideo           all - the hardware decode probe writes -c:v rawvideo
+encoder libsvtav1          all libsvtav1 AV1 software encoder (probe SOFTWARE_VIDEO)
+encoder libaom_av1         all libaom AV1 software encoder (probe SOFTWARE_VIDEO, libaom-av1)
+encoder libx265            all libx265 HEVC software encoder (probe SOFTWARE_VIDEO)
+encoder libx264            all libx264 H.264 software encoder (probe SOFTWARE_VIDEO; probe decode samples)
+encoder h264_videotoolbox  macos - VideoToolbox H.264
+encoder hevc_videotoolbox  macos - VideoToolbox HEVC
+encoder av1_nvenc          linux,windows nvenc NVENC AV1
+encoder hevc_nvenc         linux,windows nvenc NVENC HEVC
+encoder h264_nvenc         linux,windows nvenc NVENC H.264
+encoder av1_vaapi          linux vaapi VA-API AV1
+encoder hevc_vaapi         linux vaapi VA-API HEVC
+encoder h264_vaapi         linux vaapi VA-API H.264
+encoder av1_qsv            linux,windows libvpl Quick Sync AV1
+encoder hevc_qsv           linux,windows libvpl Quick Sync HEVC
+encoder h264_qsv           linux,windows libvpl Quick Sync H.264
+encoder av1_vulkan         linux,windows vulkan Vulkan video AV1
+encoder hevc_vulkan        linux,windows vulkan Vulkan video HEVC
+encoder h264_vulkan        linux,windows vulkan Vulkan video H.264
+encoder av1_amf            windows amf AMF AV1
+encoder hevc_amf           windows amf AMF HEVC
+encoder h264_amf           windows amf AMF H.264
+
+# --- Audio encoders -----------------------------------------------------------
+
+encoder libopus            all libopus the Opus track (probe SOFTWARE_AUDIO; the composer's -c libopus)
+
+# --- Hardware decode: guard HWACCELS, for the codecs sources hold -------------
+
+hwaccel h264_videotoolbox  macos - -hwaccel videotoolbox
+hwaccel hevc_videotoolbox  macos - -hwaccel videotoolbox
+hwaccel av1_videotoolbox   macos - -hwaccel videotoolbox
+hwaccel vp9_videotoolbox   macos - -hwaccel videotoolbox
+hwaccel mpeg2_videotoolbox macos - -hwaccel videotoolbox
+hwaccel h264_vaapi         linux vaapi -hwaccel vaapi, and qsv on Linux
+hwaccel hevc_vaapi         linux vaapi -hwaccel vaapi, and qsv on Linux
+hwaccel av1_vaapi          linux vaapi -hwaccel vaapi, and qsv on Linux
+hwaccel vp9_vaapi          linux vaapi -hwaccel vaapi, and qsv on Linux
+hwaccel mpeg2_vaapi        linux vaapi -hwaccel vaapi, and qsv on Linux
+hwaccel vc1_vaapi          linux vaapi -hwaccel vaapi, and qsv on Linux
+hwaccel h264_nvdec         linux,windows nvdec -hwaccel cuda
+hwaccel hevc_nvdec         linux,windows nvdec -hwaccel cuda
+hwaccel av1_nvdec          linux,windows nvdec -hwaccel cuda
+hwaccel vp9_nvdec          linux,windows nvdec -hwaccel cuda
+hwaccel mpeg2_nvdec        linux,windows nvdec -hwaccel cuda
+hwaccel vc1_nvdec          linux,windows nvdec -hwaccel cuda
+hwaccel h264_vulkan        linux,windows vulkan -hwaccel vulkan
+hwaccel hevc_vulkan        linux,windows vulkan -hwaccel vulkan
+hwaccel av1_vulkan         linux,windows vulkan -hwaccel vulkan
+hwaccel vp9_vulkan         linux,windows vulkan -hwaccel vulkan
+hwaccel h264_d3d11va2      windows d3d11va -hwaccel d3d11va -hwaccel_output_format d3d11 (AMF), and qsv on Windows
+hwaccel hevc_d3d11va2      windows d3d11va -hwaccel d3d11va (AMF), and qsv on Windows
+hwaccel av1_d3d11va2       windows d3d11va -hwaccel d3d11va (AMF), and qsv on Windows
+hwaccel vp9_d3d11va2       windows d3d11va -hwaccel d3d11va (AMF), and qsv on Windows
+hwaccel mpeg2_d3d11va2     windows d3d11va -hwaccel d3d11va (AMF), and qsv on Windows
+hwaccel vc1_d3d11va2       windows d3d11va -hwaccel d3d11va (AMF), and qsv on Windows
