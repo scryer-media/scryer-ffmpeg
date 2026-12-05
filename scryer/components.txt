@@ -5,7 +5,7 @@
 #   <kind> <name> <platforms> <needs> <reason>
 #
 # kind       decoder, encoder, hwaccel, demuxer, muxer, parser, bsf, protocol,
-#            filter, indev (the configure component kinds)
+#            filter (the configure component kinds)
 # name       the configure component name, without its _<kind> suffix
 # platforms  all, or a comma-separated list of macos, linux, windows
 # needs      - when ffmpeg builds it alone; otherwise the external library
@@ -40,14 +40,11 @@ demuxer mpegps     all - source format mpeg (MPEG program stream, VOB)
 
 muxer matroska     all - every output is Matroska: the side stream and each video segment
 muxer segment      all - video segments cut at forced key frames (guard: -f segment, -segment_format matroska)
-muxer nut          all - the worker's hardware decode probe writes rawvideo to a NUT file (probe.rs)
 
 # --- Probe sources: the worker's own capability probes (probe.rs) ------------
 
-indev lavfi        all - probe encodes and probe samples read -f lavfi sources
-filter color       all - probe encode source: one second of 512x512 black
-filter testsrc2    all - probe decode sample source
-decoder wrapped_avframe all - the lavfi input hands its frames over as wrapped_avframe packets
+filter color       all - probe encode source (-filter_complex color=...): one second of 512x512 black
+filter testsrc2    all - probe decode sample source (-filter_complex testsrc2=...)
 
 # --- Filters: guard FILTERS, plus what ffmpeg inserts or the probes use ------
 
@@ -150,7 +147,7 @@ parser dvdsub      all - DVD subtitles copied from PS
 
 # --- Video encoders -----------------------------------------------------------
 
-encoder rawvideo           all - the hardware decode probe writes -c:v rawvideo
+encoder rawvideo           all - the hardware decode probe writes -c:v rawvideo to Matroska
 encoder libsvtav1          all libsvtav1 AV1 software encoder (probe SOFTWARE_VIDEO)
 encoder libaom_av1         all libaom AV1 software encoder (probe SOFTWARE_VIDEO, libaom-av1)
 encoder libx265            all libx265 HEVC software encoder (probe SOFTWARE_VIDEO)
