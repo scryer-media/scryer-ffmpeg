@@ -1,0 +1,25 @@
+# External sources of Scryer's ffmpeg build, pinned.
+#
+#   <name> <url> <tag> <commit> <platforms> <reason>
+#
+# fetch.sh clones each at its tag and fails unless the tree's commit is the
+# one recorded here. Submodules are never fetched. Only these upstreams are
+# used; there is no mirror and no package manager.
+
+# --- Codec libraries, built static and linked into ffmpeg --------------------
+
+svtav1 https://gitlab.com/AOMediaCodec/SVT-AV1.git v4.3.0 e3d63405f9ba8219913a7276c2c47d10e5d022fe all AV1 software encoder (libsvtav1)
+aom https://aomedia.googlesource.com/aom v3.15.3 b141d9c45db236335351c8a4b2a14b3ade27c937 all AV1 software encoder, the second choice after SVT-AV1 (libaom)
+x265 https://bitbucket.org/multicoreware/x265_git.git 4.2 e444744c03978c1fb4e037168967020cf2648427 all HEVC software encoder, 8, 10 and 12 bit in one library (libx265)
+opus https://github.com/xiph/opus.git v1.6.1 22244de5a79bd1d6d623c32e72bf1954b56235be all Opus encoder for the audio track (libopus)
+dav1d https://code.videolan.org/videolan/dav1d.git 1.5.5 6c7bee685677fd997a431302be4fea8ea4017606 all AV1 software decoder (libdav1d)
+zlib https://github.com/madler/zlib.git v1.4 99623ef7097352da7993ba614161fd6a311e046e linux,windows compressed Matroska tracks and MOV headers; macOS links the system zlib
+
+# --- GPU headers and user-space libraries, Linux and Windows only ------------
+
+nv-codec-headers https://github.com/FFmpeg/nv-codec-headers.git n12.2.72.0 c69278340ab1d5559c7d7bf0edf615dc33ddbba7 linux,windows NVENC, NVDEC and CUDA headers; the driver libraries load at run time
+libva https://github.com/intel/libva.git 2.24.1 710eb465c6277ee2cac3e6948767b01eebe7e77a linux VA-API, and the device QSV derives on Linux
+libdrm https://gitlab.freedesktop.org/mesa/drm.git libdrm-2.4.134 e984d448b8b17aab853369e6c203e53719f46de1 linux DRM render nodes under VA-API
+libvpl https://github.com/intel/libvpl.git v2.17.0 d77f9195cf495b937631607333288fd917ae8939 linux,windows Quick Sync dispatcher; the GPU runtime loads at run time
+vulkan-headers https://github.com/KhronosGroup/Vulkan-Headers.git v1.4.370 ca4ece43971296ea761ab4d80425b2bdc142db71 linux,windows Vulkan video headers; ffmpeg loads the Vulkan loader at run time
+amf https://github.com/GPUOpen-LibrariesAndSDKs/AMF.git v1.5.3 57ee0cfb0e1a08d9041f77435653794c1b012be0 windows AMF headers; the runtime comes with the AMD driver

@@ -154,7 +154,6 @@ encoder rawvideo           all - the hardware decode probe writes -c:v rawvideo
 encoder libsvtav1          all libsvtav1 AV1 software encoder (probe SOFTWARE_VIDEO)
 encoder libaom_av1         all libaom AV1 software encoder (probe SOFTWARE_VIDEO, libaom-av1)
 encoder libx265            all libx265 HEVC software encoder (probe SOFTWARE_VIDEO)
-encoder libx264            all libx264 H.264 software encoder (probe SOFTWARE_VIDEO; probe decode samples)
 encoder h264_videotoolbox  macos - VideoToolbox H.264
 encoder hevc_videotoolbox  macos - VideoToolbox HEVC
 encoder av1_nvenc          linux,windows nvenc NVENC AV1

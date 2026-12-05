@@ -2,17 +2,22 @@
 # Build Scryer's ffmpeg for the transcode worker.
 #
 #   scryer/build.sh [--platform macos|linux|windows] [--build-dir DIR]
-#                   [--external LIB]... [--jobs N] [--configure-only]
+#                   [--deps-prefix DIR] [--external LIB]... [--without LIB]...
+#                   [--jobs N] [--configure-only]
 #
 # Configures out of tree from build.conf and components.txt, then builds the
 # ffmpeg program alone. The stripped binary is DIR/ffmpeg; the configure
 # command line is kept in DIR/scryer-configure.txt.
 #
 # --platform  defaults to the host's.
-# --external  enables an external library by its configure name (libsvtav1,
-#             libx264, libopus, ...) and every component in components.txt
-#             that needs it. Its headers and static library must already be
-#             where the compiler finds them; this script fetches nothing.
+# --deps-prefix  where deps.sh installed the codec libraries, default
+#             .build/deps/prefix. pkg-config looks there and nowhere else, so
+#             no system or package-manager copy is ever linked.
+# --external  enables one more external library by its configure name and
+#             every component in components.txt that needs it.
+# --without   drops an external library from build.conf's lists, with every
+#             component that needs it.
+# This script fetches and builds no dependency; fetch.sh and deps.sh do.
 
 set -eu
 
@@ -21,7 +26,9 @@ src=$(cd "$here/.." && pwd)
 
 platform=
 build_dir="$src/.build"
+deps_prefix="$src/.build/deps/prefix"
 externals=
+without=
 jobs=
 configure_only=0
 
@@ -29,7 +36,9 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --platform) platform=$2; shift 2 ;;
         --build-dir) build_dir=$2; shift 2 ;;
+        --deps-prefix) deps_prefix=$2; shift 2 ;;
         --external) externals="$externals $2"; shift 2 ;;
+        --without) without="$without $2"; shift 2 ;;
         --jobs) jobs=$2; shift 2 ;;
         --configure-only) configure_only=1; shift ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
@@ -64,7 +73,12 @@ if [ -d "$src/.git" ] && command -v git >/dev/null 2>&1; then
     fi
 fi
 
-externals="$(conf COMMON_EXTERNALS) $(conf "${upper}_EXTERNALS") $externals"
+externals="$(conf COMMON_EXTERNALS) $(conf CODEC_EXTERNALS) $(conf "${upper}_EXTERNALS") $externals"
+kept=
+for e in $externals; do
+    case " $without " in *" $e "*) ;; *) kept="$kept $e" ;; esac
+done
+externals=$kept
 
 # The components for this platform whose library, if any, is enabled.
 components=$(awk -v platform="$platform" -v externals="$externals" '
@@ -93,13 +107,22 @@ set -- \
     $(conf LIBRARY_FLAGS) \
     $ext_flags \
     $components \
+    --pkg-config-flags=--static \
     "--extra-version=$(conf EXTRA_VERSION)"
+# Include and library paths come from the libraries' .pc files, so no local
+# path lands in the configuration line the binary prints.
 cflags=$(conf "${upper}_CFLAGS")
 ldflags=$(conf "${upper}_LDFLAGS")
+
+# Only the private prefix: never a system or package-manager .pc file.
+PKG_CONFIG_LIBDIR="$deps_prefix/lib/pkgconfig"
+PKG_CONFIG_PATH=
+export PKG_CONFIG_LIBDIR PKG_CONFIG_PATH
 
 mkdir -p "$build_dir"
 {
     echo "# base $base_tag $base_commit, platform $platform"
+    echo "PKG_CONFIG_LIBDIR=$PKG_CONFIG_LIBDIR \\"
     echo "$src/configure \\"
     for a in "$@"; do echo "    $a \\"; done
     echo "    --extra-cflags=\"$cflags\" \\"

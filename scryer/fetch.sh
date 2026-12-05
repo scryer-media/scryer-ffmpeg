@@ -1,0 +1,52 @@
+#!/bin/sh
+# Fetch the pinned external sources in sources.txt.
+#
+#   scryer/fetch.sh [--src-dir DIR] [--platform macos|linux|windows|all] [NAME]...
+#
+# Clones each source at its tag (shallow, no submodules) into DIR/<name>,
+# default .build/deps/src, and fails unless the tree's commit is the
+# recorded one. An existing clone is checked, not fetched again. With names,
+# only those; otherwise every source for the platform.
+
+set -eu
+
+here=$(cd "$(dirname "$0")" && pwd)
+# Not .build/src: ffmpeg's configure makes that a link to its source tree.
+src_dir="$here/../.build/deps/src"
+platform=
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --src-dir) src_dir=$2; shift 2 ;;
+        --platform) platform=$2; shift 2 ;;
+        -*) echo "unknown option: $1" >&2; exit 2 ;;
+        *) break ;;
+    esac
+done
+if [ -z "$platform" ]; then
+    case "$(uname -s)" in
+        Darwin) platform=macos ;;
+        Linux) platform=linux ;;
+        *) platform=windows ;;
+    esac
+fi
+only=" $* "
+
+mkdir -p "$src_dir"
+grep -v '^[[:space:]]*\(#\|$\)' "$here/sources.txt" | while read -r name url tag commit plats _; do
+    if [ "$only" != "  " ]; then
+        case "$only" in *" $name "*) ;; *) continue ;; esac
+    elif [ "$platform" != all ] && [ "$plats" != all ]; then
+        case ",$plats," in *",$platform,"*) ;; *) continue ;; esac
+    fi
+    dir="$src_dir/$name"
+    if [ ! -d "$dir/.git" ]; then
+        git -c advice.detachedHead=false clone --quiet --depth 1 --no-recurse-submodules --branch "$tag" "$url" "$dir"
+    fi
+    got=$(git -C "$dir" rev-parse HEAD)
+    if [ "$got" != "$commit" ]; then
+        echo "$name: $tag is $got, expected $commit" >&2
+        exit 1
+    fi
+    echo "$name $tag $got"
+done
