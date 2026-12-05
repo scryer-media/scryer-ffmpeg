@@ -1,9 +1,18 @@
 # Builds Scryer ffmpeg for Linux x86_64 two ways from the recipe in scryer/:
 #
 #   standalone  one static binary for any distribution with glibc 2.28 or
-#               newer, built in scryer/linux/Dockerfile's toolchain
+#               newer, built in scryer/linux/Dockerfile's image
 #   container   the transcode worker's distroless image with the GPU user
 #               space, built by scryer/container/Dockerfile
+#
+# Both compile with the Linux toolchain (clang, mold, LLVM's archive tools,
+# and GCC's runtime) that scryer/linux/toolchain.sh builds from source. It
+# takes hours on a hosted runner, so it is built in two jobs and kept in
+# GitHub Actions' cache: toolchain-gcc builds GCC and mold, toolchain-llvm
+# adds LLVM to that prefix. Each key is a hash of the sources.txt lines and
+# the scripts that go into it, so a cached toolchain is rebuilt only when one
+# of those changes. The builds restore the full toolchain and stop if it is
+# not cached.
 #
 # Sources are fetched once per job by scryer/fetch.sh, which checks every
 # pinned commit; the builds themselves run without network access.
@@ -25,7 +34,101 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  toolchain-gcc:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Cache key
+        id: key
+        run: |
+          sum=$( { grep -E '^(gcc|mold) ' scryer/sources.txt; cat scryer/linux/toolchain.sh scryer/linux/Dockerfile; } | sha256sum | cut -c1-32)
+          echo "key=scryer-toolchain-gcc-$sum" >> "$GITHUB_OUTPUT"
+
+      - id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/toolchain
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+
+      - name: Build GCC and mold
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sh scryer/fetch.sh gcc mold
+          docker build -t scryer-ffmpeg-build:ci scryer/linux
+          mkdir -p "$RUNNER_TEMP/toolchain" "$RUNNER_TEMP/build"
+          docker run --rm --network none --user "$(id -u):$(id -g)" \
+            -v "$GITHUB_WORKSPACE:/w/src:ro" -v "$RUNNER_TEMP/build:/w/build" \
+            -v "$RUNNER_TEMP/toolchain:/opt/scryer-toolchain" \
+            scryer-ffmpeg-build:ci sh /w/src/scryer/linux/toolchain.sh \
+            --src-dir /w/src/.build/deps/src --build-root /w/build --jobs "$(nproc)" gcc mold
+
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/toolchain
+          key: ${{ steps.key.outputs.key }}
+
+  toolchain-llvm:
+    needs: toolchain-gcc
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Cache key
+        id: key
+        run: |
+          sum=$( { echo "${{ needs.toolchain-gcc.outputs.key }}"; grep -E '^llvm-project ' scryer/sources.txt; } | sha256sum | cut -c1-32)
+          echo "key=scryer-toolchain-llvm-$sum" >> "$GITHUB_OUTPUT"
+
+      - id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/toolchain
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/toolchain
+          key: ${{ needs.toolchain-gcc.outputs.key }}
+          fail-on-cache-miss: true
+
+      - name: Build LLVM
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          # The LLVM checkout and build tree need more room than the
+          # runner's disk has free: drop SDKs this job does not use.
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          sh scryer/fetch.sh llvm-project
+          docker build -t scryer-ffmpeg-build:ci scryer/linux
+          mkdir -p "$RUNNER_TEMP/build"
+          docker run --rm --network none --user "$(id -u):$(id -g)" \
+            -v "$GITHUB_WORKSPACE:/w/src:ro" -v "$RUNNER_TEMP/build:/w/build" \
+            -v "$RUNNER_TEMP/toolchain:/opt/scryer-toolchain" \
+            scryer-ffmpeg-build:ci sh /w/src/scryer/linux/toolchain.sh \
+            --src-dir /w/src/.build/deps/src --build-root /w/build --jobs "$(nproc)" llvm
+
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/toolchain
+          key: ${{ steps.key.outputs.key }}
+
   standalone:
+    needs: toolchain-llvm
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -34,11 +137,17 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/toolchain
+          key: ${{ needs.toolchain-llvm.outputs.key }}
+          fail-on-cache-miss: true
+
       - name: Fetch pinned sources
         run: sh scryer/fetch.sh --platform linux
 
-      - name: Build the toolchain image
-        run: docker build -t scryer-ffmpeg-toolchain:ci scryer/linux
+      - name: Build the build image
+        run: docker build -t scryer-ffmpeg-build:ci scryer/linux
 
       - name: Build the libraries and ffmpeg
         run: |
@@ -47,7 +156,8 @@ jobs:
             docker run --rm --network none --user "$(id -u):$(id -g)" \
               -e HOME=/w/work/home \
               -v "$GITHUB_WORKSPACE:/w/src:ro" -v "$RUNNER_TEMP/work:/w/work" \
-              -w /w/work scryer-ffmpeg-toolchain:ci "$@"
+              -v "$RUNNER_TEMP/toolchain:/opt/scryer-toolchain:ro" \
+              -w /w/work scryer-ffmpeg-build:ci "$@"
           }
           jobs=$(nproc)
           run sh /w/src/scryer/deps.sh --platform linux \
@@ -95,6 +205,7 @@ jobs:
           if-no-files-found: error
 
   container:
+    needs: toolchain-llvm
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
@@ -102,6 +213,12 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/toolchain
+          key: ${{ needs.toolchain-llvm.outputs.key }}
+          fail-on-cache-miss: true
 
       - name: Fetch pinned sources
         run: |
@@ -115,6 +232,7 @@ jobs:
           docker buildx build --load --build-arg "JOBS=$(nproc)" \
             --build-context "ffsrc=$GITHUB_WORKSPACE" \
             --build-context "recipe=$GITHUB_WORKSPACE/scryer" \
+            --build-context "linuxtc=$RUNNER_TEMP/toolchain" \
             -f scryer/container/Dockerfile -t scryer-ffmpeg:ci scryer/container
 
       - name: Check the image

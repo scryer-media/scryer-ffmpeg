@@ -5,12 +5,20 @@
 #   docker build \
 #     --build-context ffsrc=<ffmpeg tree, with fetch.sh's sources in .build/deps/src> \
 #     --build-context recipe=<this checkout's scryer/ folder> \
+#     --build-context linuxtc=<the prefix scryer/linux/toolchain.sh built> \
 #     -f scryer/container/Dockerfile -t scryer-ffmpeg:local scryer/container
 #
 # The ffmpeg tree is read-only here; recipe's scripts replace its scryer/.
-# The build stage uses Debian 13's toolchain and builds every library from
-# the pinned sources in scryer/sources.txt (fetch.sh --platform container
-# plus the linux set). The final image is distroless: ffmpeg, the shared
+# The build stage builds every library from the pinned sources in
+# scryer/sources.txt (fetch.sh --platform container plus the linux set).
+# ffmpeg and the static libraries linked into it are built with the Linux
+# toolchain (clang, mold, ThinLTO; build.conf), mounted read-only at
+# /opt/scryer-toolchain; it was built against glibc 2.28 and runs here. Its
+# context is not named toolchain: a context named after a stage replaces
+# that stage. The
+# shared GPU user space the image ships is built with Debian 13's compiler
+# (deps.sh), so its C++ libraries need only the libstdc++ the distroless
+# base already carries. The final image is distroless: ffmpeg, the shared
 # libraries it and the GPU drivers need, Intel's iHD VA driver and Quick Sync
 # runtime, Mesa's VA drivers (AMD radeonsi, and d3d12 for WSL2: two names for
 # one libgallium) and RADV, and the Vulkan loader. No shell, package manager,
@@ -47,13 +55,18 @@ FROM toolchain AS build
 # Parallel build jobs; pass --build-arg JOBS=N to suit the build machine.
 ARG JOBS=12
 ENV PREFIX=/opt/scryer
+ENV PATH=/opt/scryer-toolchain/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # Codec libraries (static, linked into ffmpeg), then the shared GPU stack.
-# Each step is its own layer so a failure resumes there.
+# Each step is its own layer so a failure resumes there. The steps that
+# build with the Linux toolchain mount it; the GPU stack's steps use
+# Debian's compiler only.
 RUN --network=none --mount=type=bind,from=ffsrc,target=/ffsrc --mount=type=bind,from=recipe,target=/ffsrc/scryer \
+    --mount=type=bind,from=linuxtc,target=/opt/scryer-toolchain \
     nice -n 19 sh /ffsrc/scryer/deps.sh --container --src-dir /ffsrc/.build/deps/src \
         --prefix "$PREFIX" --build-root /build/deps --jobs "$JOBS" \
         zlib nvcodec vulkan_headers svtav1 aom x265 opus dav1d
 RUN --network=none --mount=type=bind,from=ffsrc,target=/ffsrc --mount=type=bind,from=recipe,target=/ffsrc/scryer \
+    --mount=type=bind,from=linuxtc,target=/opt/scryer-toolchain \
     nice -n 19 sh /ffsrc/scryer/deps.sh --container --src-dir /ffsrc/.build/deps/src \
         --prefix "$PREFIX" --build-root /build/deps --jobs "$JOBS" \
         libdrm_shared libva libvpl
@@ -78,6 +91,7 @@ RUN --network=none --mount=type=bind,from=ffsrc,target=/ffsrc --mount=type=bind,
         --prefix "$PREFIX" --build-root /build/deps --jobs "$JOBS" \
         vulkan_loader
 RUN --network=none --mount=type=bind,from=ffsrc,target=/ffsrc --mount=type=bind,from=recipe,target=/ffsrc/scryer \
+    --mount=type=bind,from=linuxtc,target=/opt/scryer-toolchain \
     nice -n 19 sh /ffsrc/scryer/build.sh --platform linux --build-dir /build/ffmpeg \
         --deps-prefix "$PREFIX" --rpath "$PREFIX/lib" --jobs "$JOBS"
 

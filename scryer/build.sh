@@ -123,10 +123,23 @@ set -- \
 # Link-time optimisation, in the mode deps.sh compiled the libraries with.
 lto=$(conf "${upper}_LTO")
 [ -z "$lto" ] || set -- "$@" "--enable-lto=$lto"
+# The compiler and archive tools deps.sh used, when build.conf names them.
+# configure links with the compiler, and nm is run with -g as configure's
+# own default is.
+tool=$(conf "${upper}_CC"); [ -z "$tool" ] || set -- "$@" "--cc=$tool"
+tool=$(conf "${upper}_CXX"); [ -z "$tool" ] || set -- "$@" "--cxx=$tool"
+tool=$(conf "${upper}_AR"); [ -z "$tool" ] || set -- "$@" "--ar=$tool"
+tool=$(conf "${upper}_NM"); [ -z "$tool" ] || set -- "$@" "--nm=$tool -g"
+tool=$(conf "${upper}_RANLIB"); [ -z "$tool" ] || set -- "$@" "--ranlib=$tool"
 # Include and library paths come from the libraries' .pc files, so no local
 # path lands in the configuration line the binary prints.
 cflags=$(conf "${upper}_CFLAGS")
 ldflags=$(conf "${upper}_LDFLAGS")
+tool=$(conf "${upper}_LD"); [ -z "$tool" ] || ldflags="-fuse-ld=$tool $ldflags"
+# configure links its library checks before it adds the LTO flags, and the
+# libraries are bitcode: clang hands a linker other than ld64 or lld the LTO
+# plugin only when the link line asks for LTO.
+[ -z "$lto" ] || ldflags="$ldflags -flto=$lto"
 [ -z "$rpath" ] || ldflags="$ldflags -Wl,-rpath,$rpath -Wl,--enable-new-dtags"
 
 # Only the private prefix: never a system or package-manager .pc file.

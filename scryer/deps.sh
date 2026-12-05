@@ -21,7 +21,10 @@
 #              svtav1 aom x265 opus dav1d gmmlib media_driver vpl_gpu_rt
 #              directx_headers mesa vulkan_loader
 #
-# The static standalone builds never take these paths.
+# The static standalone builds never take these paths. The libraries built
+# shared there (libdrm_shared, libva and the GPU user space) are compiled by
+# the build host's cc and c++ without link-time optimisation; everything
+# else uses the platform's toolchain from build.conf.
 #
 # Sources come from fetch.sh (default .build/deps/src) and must already be
 # fetched and verified. The prefix defaults to .build/deps/prefix; build.sh
@@ -95,15 +98,31 @@ native_path() {
     if [ "$platform" = windows ]; then cygpath -m "$1"; else echo "$1"; fi
 }
 CFLAGS_PATHS="-ffile-prefix-map=$(native_path "$src_dir")/= -ffile-prefix-map=$(native_path "$build_root")/="
+# build.conf's setting KEY for the platform, read literally.
+conf() {
+    sed -n "s/^$(echo "$platform" | tr '[:lower:]' '[:upper:]')_$1=//p" "$here/build.conf" | head -n 1
+}
 # Link-time optimisation, when build.conf sets it for the platform: the
 # libraries are compiled to bitcode and optimised with ffmpeg at its link.
-lto=$(sed -n "s/^$(echo "$platform" | tr '[:lower:]' '[:upper:]')_LTO=//p" "$here/build.conf" | head -n 1)
+lto=$(conf LTO)
 CFLAGS_LTO=
 [ -z "$lto" ] || CFLAGS_LTO="-flto=$lto"
 # CMake takes these from the environment on a first configure.
 CFLAGS="$CFLAGS_SECTIONS $CFLAGS_PATHS $CFLAGS_LTO"
 CXXFLAGS="$CFLAGS_SECTIONS $CFLAGS_PATHS $CFLAGS_LTO"
 export CFLAGS CXXFLAGS
+# The platform's compiler, linker and archive tools, when build.conf names
+# them. CMake and meson take the compilers, meson the archiver, from the
+# environment; CMake gets the archive tools as cache entries (cmake_tools).
+# Bitcode members need the LLVM archive tools: ar and ranlib from binutils
+# would leave them out of the archive index.
+for t in CC CXX AR NM RANLIB; do
+    v=$(conf "$t")
+    [ -z "$v" ] || { eval "$t=\$v"; export "$t"; }
+done
+LDFLAGS_LD=
+ld=$(conf LD)
+[ -z "$ld" ] || { LDFLAGS_LD="-fuse-ld=$ld"; LDFLAGS=$LDFLAGS_LD; export LDFLAGS; }
 # Archives carry no member dates, so two builds give the same bytes.
 ZERO_AR_DATE=1
 SOURCE_DATE_EPOCH=0
@@ -118,18 +137,40 @@ export PKG_CONFIG_LIBDIR PKG_CONFIG_PATH
 # installed at in the image. Meson and CMake take LDFLAGS from the
 # environment on a first configure; the CMake builds also set it as their
 # install RUNPATH (cmake_rpath).
+LDFLAGS_CONTAINER="-Wl,-rpath,$prefix/lib -Wl,--enable-new-dtags -Wl,--as-needed -Wl,--gc-sections -Wl,-O1"
 if [ "$container" = 1 ]; then
-    LDFLAGS="-Wl,-rpath,$prefix/lib -Wl,--enable-new-dtags -Wl,--as-needed -Wl,--gc-sections -Wl,-O1"
+    LDFLAGS="$LDFLAGS_LD $LDFLAGS_CONTAINER"
     export LDFLAGS
 fi
+# The libraries the container image ships as shared objects are built with
+# the build stage's own compiler, linker and archiver, without link-time
+# optimisation: the C++ ones then need only the libstdc++ the image's base
+# already has. The static libraries linked into ffmpeg keep the platform's
+# toolchain.
+system_toolchain() {
+    unset CC CXX AR NM RANLIB
+    CFLAGS_LTO=
+    LDFLAGS_LD=
+    CFLAGS="$CFLAGS_SECTIONS $CFLAGS_PATHS"
+    CXXFLAGS="$CFLAGS_SECTIONS $CFLAGS_PATHS"
+    LDFLAGS=$LDFLAGS_CONTAINER
+    export CFLAGS CXXFLAGS LDFLAGS
+}
 cmake_rpath() {
     echo "-DCMAKE_INSTALL_RPATH=$prefix/lib" -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON
+}
+# The platform's archive tools, by path, for CMake.
+cmake_tools() {
+    [ -z "${AR:-}" ] || echo "-DCMAKE_AR=$(command -v "$AR")"
+    [ -z "${NM:-}" ] || echo "-DCMAKE_NM=$(command -v "$NM")"
+    [ -z "${RANLIB:-}" ] || echo "-DCMAKE_RANLIB=$(command -v "$RANLIB")"
 }
 # Words without spaces only: callers expand this unquoted.
 cmake_common() {
     echo -G Ninja -DCMAKE_BUILD_TYPE=Release \
         "-DCMAKE_INSTALL_PREFIX=$prefix" -DCMAKE_INSTALL_LIBDIR=lib \
         -DBUILD_SHARED_LIBS=OFF
+    cmake_tools
 }
 # meson runs from its pinned checkout (sources.txt) with the host's python3;
 # it is never installed.
@@ -243,13 +284,14 @@ build_x265() {
             libtool -static -o "$prefix/lib/libx265.a" "$b/8/libx265.a" "$b/8/libx265_main10.a" "$b/8/libx265_main12.a"
             ;;
         *)
-            # GNU ar's MRI script; it keeps members whose names repeat
-            # across the three depths. The script names native paths: MSYS2
-            # converts arguments, not what ar reads on standard input.
+            # An MRI script (GNU ar and llvm-ar); it keeps members whose
+            # names repeat across the three depths. The script names native
+            # paths: MSYS2 converts arguments, not what ar reads on standard
+            # input.
             printf 'CREATE %s\nADDLIB %s\nADDLIB %s\nADDLIB %s\nSAVE\nEND\n' \
                 "$(native_path "$prefix/lib/libx265.a")" "$(native_path "$b/8/libx265.a")" \
-                "$(native_path "$b/8/libx265_main10.a")" "$(native_path "$b/8/libx265_main12.a")" | ar -M
-            ranlib "$prefix/lib/libx265.a"
+                "$(native_path "$b/8/libx265_main10.a")" "$(native_path "$b/8/libx265_main12.a")" | "${AR:-ar}" -M
+            "${RANLIB:-ranlib}" "$prefix/lib/libx265.a"
             ;;
     esac
     static_cxx_pc "$prefix/lib/pkgconfig/x265.pc"
@@ -357,6 +399,7 @@ build_libdrm() {
 # GPU stack.
 build_libva() {
     need_meson libva || return 1
+    [ "$container" != 1 ] || system_toolchain
     s=$(src_of libva) || return 1
     b="$build_root/libva"
     meson setup "$b" "$s" --buildtype=release "--prefix=$prefix" --libdir=lib \
@@ -415,6 +458,7 @@ cmake_shared() {
 # carry their own DRM code and need the core library only.
 build_libdrm_shared() {
     need_container libdrm_shared && need_meson libdrm_shared || return 1
+    system_toolchain
     s=$(src_of libdrm) || return 1
     b="$build_root/libdrm-shared"
     # shellcheck disable=SC2046
@@ -433,6 +477,7 @@ build_libdrm_shared() {
 # Quick Sync runtime.
 build_gmmlib() {
     need_container gmmlib && need cmake gmmlib && need ninja gmmlib || return 1
+    system_toolchain
     s=$(src_of gmmlib) || return 1
     b="$build_root/gmmlib"
     # shellcheck disable=SC2046
@@ -446,6 +491,7 @@ build_gmmlib() {
 # Media runtime (cmrtlib), which ffmpeg does not use.
 build_media_driver() {
     need_container media_driver && need cmake media_driver && need ninja media_driver || return 1
+    system_toolchain
     s=$(src_of media-driver) || return 1
     b="$build_root/media-driver"
     # shellcheck disable=SC2046
@@ -465,6 +511,7 @@ build_media_driver() {
 # encoder's target, so that include folder is passed directly.
 build_vpl_gpu_rt() {
     need_container vpl_gpu_rt && need cmake vpl_gpu_rt && need ninja vpl_gpu_rt || return 1
+    system_toolchain
     s=$(src_of vpl-gpu-rt) || return 1
     b="$build_root/vpl-gpu-rt"
     # shellcheck disable=SC2046
@@ -481,6 +528,7 @@ build_vpl_gpu_rt() {
 # archive it links static. Nothing installed here is shipped.
 build_directx_headers() {
     need_container directx_headers && need_meson directx_headers || return 1
+    system_toolchain
     s=$(src_of directx-headers) || return 1
     b="$build_root/directx-headers"
     # shellcheck disable=SC2046
@@ -512,6 +560,7 @@ build_directx_headers() {
 build_mesa() {
     need_container mesa && need_meson mesa && need glslangValidator mesa || return 1
     need bison mesa && need flex mesa || return 1
+    system_toolchain
     s=$(src_of mesa) || return 1
     b="$build_root/mesa"
     LDFLAGS="$LDFLAGS -Wl,-rpath,/usr/lib/wsl/lib" meson setup "$b" "$s" \
@@ -539,6 +588,7 @@ build_mesa() {
 # system: ffmpeg uses Vulkan for video only.
 build_vulkan_loader() {
     need_container vulkan_loader && need cmake vulkan_loader && need ninja vulkan_loader || return 1
+    system_toolchain
     s=$(src_of vulkan-loader) || return 1
     b="$build_root/vulkan-loader"
     # shellcheck disable=SC2046

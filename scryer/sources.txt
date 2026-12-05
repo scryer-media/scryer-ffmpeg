@@ -40,3 +40,11 @@ vulkan-loader https://github.com/KhronosGroup/Vulkan-Loader.git v1.4.369 bdeb6dc
 # --- Build tools, run from the checkout and never installed ------------------
 
 meson https://github.com/mesonbuild/meson.git 1.12.1 70598bb7825f0f804fb31ec2795de5e79e7692a0 all build tool for dav1d, libdrm and libva; run as python3 meson.py, not linked into anything
+
+# --- Linux toolchain, built by linux/toolchain.sh ----------------------------
+# Built from source on the glibc 2.28 base (linux/Dockerfile) and installed
+# in a prefix of its own; fetch.sh --platform toolchain.
+
+gcc https://gcc.gnu.org/git/gcc.git releases/gcc-16.2.0 78d4ac73dd391005b895a6148cd9831e28e1208b toolchain libstdc++, libgcc and the C runtime start files clang links into the Linux builds; the plugin-api.h it installs builds LLVM's linker plugin
+llvm-project https://github.com/llvm/llvm-project.git llvmorg-23.1.7 6532c21545b74e8dbc62183785d397da73e2442e toolchain clang, the LLVMgold.so linker plugin and llvm-ar, llvm-nm and llvm-ranlib: the Linux builds' compiler, link-time optimisation and archiver
+mold https://github.com/rui314/mold.git v2.42.1 9b376bc6a9899d4a16b41777de1f013989459fbc toolchain the Linux builds' linker, the one Scryer's Linux release build uses. The last C++ release: v3.0.0 is a Rust rewrite that builds only with a Rust toolchain and crates from crates.io
