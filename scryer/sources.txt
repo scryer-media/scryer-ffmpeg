@@ -33,7 +33,8 @@ amf https://github.com/GPUOpen-LibrariesAndSDKs/AMF.git v1.5.3 57ee0cfb0e1a08d90
 gmmlib https://github.com/intel/gmmlib.git intel-gmmlib-22.10.2 733c91a19baa65c40f4b1cf95a3991cc8c84d866 container Intel graphics memory management library the iHD driver and the Quick Sync runtime link
 media-driver https://github.com/intel/media-driver.git intel-media-26.3.5 1b5e6626308a50878b2cd593f7fddc63902597bd container Intel iHD VA-API driver: VA-API encode and decode on Intel GPUs, and the layer Quick Sync runs on
 vpl-gpu-rt https://github.com/intel/vpl-gpu-rt.git intel-onevpl-26.3.5 6fccf7601d036ccf0e93048d9e0ff1c5e5d63027 container Intel Quick Sync GPU runtime (libmfx-gen) the libvpl dispatcher loads
-mesa https://gitlab.freedesktop.org/mesa/mesa.git mesa-26.3.1 fec8830e9c94b1d67f3d8469467d5529fb2978cd container AMD radeonsi VA-API driver and RADV Vulkan driver: VA-API and Vulkan video on AMD GPUs
+directx-headers https://github.com/microsoft/DirectX-Headers.git v1.721.2 6064ae312901a77e8700e84a2341470d050fcbca container Direct3D 12 headers and GUID archive Mesa's d3d12 VA driver builds against; nothing of it is shipped
+mesa https://gitlab.freedesktop.org/mesa/mesa.git mesa-26.3.1 fec8830e9c94b1d67f3d8469467d5529fb2978cd container AMD radeonsi VA-API driver and RADV Vulkan driver: VA-API and Vulkan video on AMD GPUs; d3d12 VA driver: VA-API under WSL2
 vulkan-loader https://github.com/KhronosGroup/Vulkan-Loader.git v1.4.369 bdeb6dc40fe4330a7dda0aa630a5b80c65c5f8f3 container Vulkan loader (libvulkan.so.1) ffmpeg opens at run time; it finds RADV, and NVIDIA's driver injected by its container toolkit. Same version as vulkan-headers
 
 # --- Build tools, run from the checkout and never installed ------------------

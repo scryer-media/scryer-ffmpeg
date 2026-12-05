@@ -12,13 +12,23 @@
 # the pinned sources in scryer/sources.txt (fetch.sh --platform container
 # plus the linux set). The final image is distroless: ffmpeg, the shared
 # libraries it and the GPU drivers need, Intel's iHD VA driver and Quick Sync
-# runtime, Mesa's AMD radeonsi VA driver and RADV, and the Vulkan loader. No
-# shell, package manager, headers, static archives or tools.
+# runtime, Mesa's VA drivers (AMD radeonsi, and d3d12 for WSL2: two names for
+# one libgallium) and RADV, and the Vulkan loader. No shell, package manager,
+# headers, static archives or tools.
 #
 # GPUs arrive at run time from the container engine: /dev/dri/renderD* for
 # Intel and AMD; NVIDIA's driver libraries through NVIDIA's container
 # toolkit (legacy hook or CDI). Runs as any non-root user; access to a
 # render node comes from a supplementary group (the host's render group).
+#
+# WSL2 reaches the GPU through Direct3D 12. The engine passes
+# --device /dev/dxg, the vgem DRM nodes WSL2 provides under /dev/dri (libva
+# opens one, and Mesa goes from it to d3d12), and
+# -v /usr/lib/wsl:/usr/lib/wsl:ro, and sets LIBVA_DRIVER_NAME=d3d12 (libva
+# cannot tell d3d12 from the vgem node). libd3d12.so, libd3d12core.so and
+# libdxcore.so are the host's, from /usr/lib/wsl/lib, never the image's;
+# Mesa's RUNPATH includes that folder. LIBVA_DRIVER_NAME is not set in the
+# image: Intel and AMD hosts take their driver from the render node.
 
 ARG DEBIAN=debian:13@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
 ARG DISTROLESS=gcr.io/distroless/cc-debian13:nonroot@sha256:29ee70762214fe8190cea04ef1c0a84a8365879e047ce8f911ae5a5ab2355fa2
@@ -55,6 +65,10 @@ RUN --network=none --mount=type=bind,from=ffsrc,target=/ffsrc --mount=type=bind,
     nice -n 19 sh /ffsrc/scryer/deps.sh --container --src-dir /ffsrc/.build/deps/src \
         --prefix "$PREFIX" --build-root /build/deps --jobs "$JOBS" \
         vpl_gpu_rt
+RUN --network=none --mount=type=bind,from=ffsrc,target=/ffsrc --mount=type=bind,from=recipe,target=/ffsrc/scryer \
+    nice -n 19 sh /ffsrc/scryer/deps.sh --container --src-dir /ffsrc/.build/deps/src \
+        --prefix "$PREFIX" --build-root /build/deps --jobs "$JOBS" \
+        directx_headers
 RUN --network=none --mount=type=bind,from=ffsrc,target=/ffsrc --mount=type=bind,from=recipe,target=/ffsrc/scryer \
     nice -n 19 sh /ffsrc/scryer/deps.sh --container --src-dir /ffsrc/.build/deps/src \
         --prefix "$PREFIX" --build-root /build/deps --jobs "$JOBS" \

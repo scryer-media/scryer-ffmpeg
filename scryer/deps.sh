@@ -19,7 +19,7 @@
 #
 #   container  zlib nvcodec vulkan_headers libdrm_shared libva libvpl
 #              svtav1 aom x265 opus dav1d gmmlib media_driver vpl_gpu_rt
-#              mesa vulkan_loader
+#              directx_headers mesa vulkan_loader
 #
 # The static standalone builds never take these paths.
 #
@@ -71,7 +71,8 @@ export SCRYER_DEPS_CONTAINER
 if [ "$container" = 1 ]; then
     [ "$platform" = linux ] || { echo "--container builds for linux only" >&2; exit 2; }
     [ $# -gt 0 ] || set -- zlib nvcodec vulkan_headers libdrm_shared libva libvpl \
-        svtav1 aom x265 opus dav1d gmmlib media_driver vpl_gpu_rt mesa vulkan_loader
+        svtav1 aom x265 opus dav1d gmmlib media_driver vpl_gpu_rt directx_headers mesa \
+        vulkan_loader
 fi
 if [ $# -eq 0 ]; then
     case "$platform" in
@@ -471,24 +472,53 @@ build_vpl_gpu_rt() {
     cmake --install "$b"
 }
 
-# Mesa for AMD GPUs only: the radeonsi VA-API driver and the RADV Vulkan
-# driver, both compiling shaders with ACO, so no LLVM. No OpenGL, EGL, GBM,
-# GLX or window system, no shader cache (nothing written at run time), no
+# Direct3D 12 headers for Mesa's d3d12 driver, and the small DirectX-Guids
+# archive it links static. Nothing installed here is shipped.
+build_directx_headers() {
+    need_container directx_headers && need_meson directx_headers || return 1
+    s=$(src_of directx-headers) || return 1
+    b="$build_root/directx-headers"
+    # shellcheck disable=SC2046
+    meson setup "$b" "$s" $(meson_common) -Dbuild-test=false \
+        "-Dcpp_args=$CFLAGS_SECTIONS $CFLAGS_PATHS"
+    ninja -C "$b" -j "$jobs"
+    ninja -C "$b" install
+}
+
+# Mesa's VA-API drivers and RADV: radeonsi for AMD GPUs, and d3d12 for WSL2,
+# where VA-API reaches the GPU through Direct3D 12 (/dev/dxg). Shaders
+# compile with ACO and NIR, so no LLVM.
+#
+# Under WSL2 libva opens the vgem DRM node, and Mesa reaches d3d12 from it
+# only through its software KMS winsys, which Mesa builds only alongside its
+# DRI frontend, and that only with EGL or GBM. So EGL is built, surfaceless
+# only, and the VA drivers become names for the one libgallium the DRI build
+# makes; nothing of EGL, GBM or OpenGL is shipped, only that object
+# (container/stage.sh). d3d12 is video only. No X11, Wayland, GLX, GLES, zink
+# or software rasteriser, no shader cache (nothing written at run time), no
 # driconf XML, no tools. Video codecs: the decoders library sources hold,
 # and the HEVC and AV1 encoders; never H.264 encode.
+#
+# d3d12 opens libd3d12.so and libdxcore.so by name at run time; under WSL2
+# they are the host's, in /usr/lib/wsl/lib, which the container engine
+# mounts. That folder is added to the RUNPATH of Mesa's objects, so no
+# loader configuration is needed; elsewhere that folder does not exist and
+# is passed over.
 build_mesa() {
     need_container mesa && need_meson mesa && need glslangValidator mesa || return 1
     need bison mesa && need flex mesa || return 1
     s=$(src_of mesa) || return 1
     b="$build_root/mesa"
-    meson setup "$b" "$s" --buildtype=release "--prefix=$prefix" --libdir=lib \
-        -Dplatforms= -Dgallium-drivers=radeonsi -Dvulkan-drivers=amd \
+    LDFLAGS="$LDFLAGS -Wl,-rpath,/usr/lib/wsl/lib" meson setup "$b" "$s" \
+        --buildtype=release "--prefix=$prefix" --libdir=lib \
+        -Dplatforms= -Dgallium-drivers=radeonsi,d3d12 -Dvulkan-drivers=amd \
         -Dgallium-va=enabled -Dva-libs-path="$prefix/lib/dri" \
         -Dvideo-codecs=h264dec,h265dec,h265enc,av1dec,av1enc,vp9dec,mpeg12dec,vc1dec \
-        -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Dglx=disabled -Degl=disabled \
+        -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Dglx=disabled -Degl=enabled \
         -Dgbm=disabled -Dglvnd=disabled \
         -Dllvm=disabled -Damd-use-llvm=false -Dgallium-rusticl=false -Dmicrosoft-clc=disabled \
-        -Dgallium-d3d12-video=disabled -Dgallium-mediafoundation=disabled \
+        -Dgallium-d3d12-video=enabled -Dgallium-d3d12-graphics=disabled \
+        -Dgallium-mediafoundation=disabled \
         -Dshader-cache=disabled -Dxmlconfig=disabled -Dexpat=disabled \
         -Dzstd=disabled -Dzlib=disabled -Dvalgrind=disabled -Dlibunwind=disabled \
         -Dlmsensors=disabled -Ddisplay-info=disabled -Dspirv-tools=disabled \
@@ -526,7 +556,7 @@ status=0
 for name in "$@"; do
     case "$name" in
         svtav1|aom|x265|opus|dav1d|zlib|nvcodec|vulkan_headers|amf|libdrm|libva|libvpl) ;;
-        libdrm_shared|gmmlib|media_driver|vpl_gpu_rt|mesa|vulkan_loader) ;;
+        libdrm_shared|gmmlib|media_driver|vpl_gpu_rt|directx_headers|mesa|vulkan_loader) ;;
         *) echo "unknown library: $name" >&2; exit 2 ;;
     esac
     start=$(date +%s)

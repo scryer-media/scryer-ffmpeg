@@ -10,8 +10,9 @@
 #              the build stage: what the base already has is not copied again
 # STAGE        an empty folder; it is copied to / in the image
 #
-# Copies ffmpeg, the VA drivers, the Quick Sync runtime, RADV and the Vulkan
-# loader, then every shared library they need, found from their DT_NEEDED
+# Copies ffmpeg, the VA drivers (Mesa's as links to its libgallium), the
+# Quick Sync runtime, RADV and the Vulkan loader, then every shared library
+# they need, found from their DT_NEEDED
 # entries: from PREFIX/lib when built here, otherwise from the build stage's
 # Debian system folder unless the base image has it. Each library is copied
 # under its SONAME as a plain file and stripped. No headers, static archives,
@@ -37,12 +38,30 @@ copy_elf() {
 copy_elf "$ffmpeg" "$stage$prefix/bin/ffmpeg"
 chmod 0755 "$stage$prefix/bin/ffmpeg"
 roots="$stage$prefix/bin/ffmpeg"
-for f in lib/dri/iHD_drv_video.so lib/dri/radeonsi_drv_video.so \
+for f in lib/dri/iHD_drv_video.so \
         lib/libmfx-gen.so.1.2 lib/libmfx-gen/enctools.so \
         lib/libvulkan.so.1 lib/libvulkan_radeon.so; do
     [ -e "$prefix/$f" ] || { echo "missing $prefix/$f" >&2; exit 1; }
     copy_elf "$prefix/$f" "$stage$prefix/$f"
     roots="$roots $stage$prefix/$f"
+done
+# Mesa's VA drivers (radeonsi, and d3d12 for WSL2) are names for one object,
+# its libgallium in PREFIX/lib: that object is copied once and each name
+# links to it, as Mesa installs them. Nothing else of Mesa's DRI and EGL
+# build is shipped.
+gallium=
+for name in radeonsi d3d12; do
+    f="$prefix/lib/dri/${name}_drv_video.so"
+    [ -L "$f" ] || { echo "$f is not a link to Mesa's libgallium" >&2; exit 1; }
+    real=$(readlink -f "$f")
+    [ "$(dirname "$real")" = "$prefix/lib" ] || { echo "$f resolves outside $prefix/lib: $real" >&2; exit 1; }
+    if [ -z "$gallium" ]; then
+        gallium=$(basename "$real")
+        copy_elf "$real" "$stage$prefix/lib/$gallium"
+        roots="$roots $stage$prefix/lib/$gallium"
+    fi
+    [ "$(basename "$real")" = "$gallium" ] || { echo "$f is not $gallium" >&2; exit 1; }
+    ln -s "../$gallium" "$stage$prefix/lib/dri/${name}_drv_video.so"
 done
 
 # Data files the libraries read: RADV's ICD manifest (the loader searches
@@ -82,3 +101,4 @@ done
 # Nothing setuid or setgid, nothing writable by others.
 chmod -R u-s,g-s,go-w "$stage"
 find "$stage" -type f -exec ls -l {} + | awk '{ print $5, $9 }' | sed "s|$stage||" | sort -k2
+find "$stage" -type l -exec ls -l {} + | awk '{ print $9, $10, $11 }' | sed "s|$stage||" | sort
