@@ -31,7 +31,10 @@
 # dav1d, libdrm and libva build with meson, run from its pinned checkout
 # (sources.txt) with the host's python3; it is never installed.
 #
-# Runs on macOS (arm64), Linux (x86_64) and Windows (x86_64, MSYS2 UCRT64).
+# Runs on macOS (arm64), Linux (x86_64) and Windows (x86_64). On Windows it
+# runs in MSYS2's bash with the UCRT64 tools (cmake, ninja, nasm, python3,
+# make), the MSVC x64 environment imported (vcvars64: INCLUDE and LIB) and
+# LLVM's clang-cl, lld-link and llvm-lib on PATH.
 
 set -eu
 
@@ -100,6 +103,23 @@ CFLAGS_PATHS="-ffile-prefix-map=$(native_path "$src_dir")/= -ffile-prefix-map=$(
 lto=$(sed -n "s/^$(echo "$platform" | tr '[:lower:]' '[:upper:]')_LTO=//p" "$here/build.conf" | head -n 1)
 CFLAGS_LTO=
 [ -z "$lto" ] || CFLAGS_LTO="-flto=$lto"
+# Windows: the MSVC ABI, as build.conf's WINDOWS_TOOLCHAIN for ffmpeg.
+# clang-cl compiles, lld-link links, llvm-lib archives (it indexes bitcode),
+# with the static C runtime. clang-cl spells the sections flags -Gy -Gw and
+# takes the prefix maps through -clang:. Flags use - rather than /, which
+# MSYS2 would rewrite as a path.
+if [ "$platform" = windows ]; then
+    if [ -z "${INCLUDE:-}" ] || [ -z "${LIB:-}" ]; then
+        echo "INCLUDE and LIB are not set: import the MSVC environment (vcvars64) first" >&2
+        exit 1
+    fi
+    CFLAGS_SECTIONS="-Gy -Gw"
+    CFLAGS_PATHS="-clang:-ffile-prefix-map=$(native_path "$src_dir")/= -clang:-ffile-prefix-map=$(native_path "$build_root")/="
+    # CMake and meson take the compilers and archiver from the environment,
+    # meson its linker too.
+    CC=clang-cl CXX=clang-cl AR=llvm-lib CC_LD=lld-link CXX_LD=lld-link
+    export CC CXX AR CC_LD CXX_LD
+fi
 # CMake takes these from the environment on a first configure.
 CFLAGS="$CFLAGS_SECTIONS $CFLAGS_PATHS $CFLAGS_LTO"
 CXXFLAGS="$CFLAGS_SECTIONS $CFLAGS_PATHS $CFLAGS_LTO"
@@ -130,6 +150,11 @@ cmake_common() {
     echo -G Ninja -DCMAKE_BUILD_TYPE=Release \
         "-DCMAKE_INSTALL_PREFIX=$prefix" -DCMAKE_INSTALL_LIBDIR=lib \
         -DBUILD_SHARED_LIBS=OFF
+    # The static C runtime (CMP0091 NEW where a project's minimum version
+    # leaves it unset). CMake takes llvm-lib and lld-link from clang-cl's
+    # folder.
+    [ "$platform" != windows ] ||
+        echo -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DCMAKE_POLICY_DEFAULT_CMP0091=NEW
 }
 # meson runs from its pinned checkout (sources.txt) with the host's python3;
 # it is never installed.
@@ -144,6 +169,8 @@ need_meson() {
 meson_common() {
     echo --buildtype=release --default-library=static \
         "--prefix=$prefix" --libdir=lib
+    # The static C runtime.
+    [ "$platform" != windows ] || echo -Db_vscrt=mt
 }
 
 need() {
@@ -165,19 +192,13 @@ src_of() {
 
 # A C++ library's pkg-config file names libstdc++ for a shared link. On
 # Linux the binary carries libstdc++ itself, so the C++ runtime of the build
-# host is never needed where it runs. Windows links everything static
-# already (build.conf), but MinGW's libgcc_s.a is the import library of
-# libgcc_s_seh-1.dll, so -static still links that DLL: -lgcc_s goes. macOS
+# host is never needed where it runs. On Windows the static C++ runtime
+# comes with the static C runtime (-MT); no .pc file names one there. macOS
 # uses the system libc++.
 static_cxx_pc() {
-    case "$platform" in
-        linux)
-            sed -e 's/-lstdc++/-Wl,-Bstatic -lstdc++ -Wl,-Bdynamic/' \
-                -e 's/ -lgcc_s//g' "$1" > "$1.tmp"
-            ;;
-        windows) sed -e 's/ -lgcc_s//g' "$1" > "$1.tmp" ;;
-        *) return 0 ;;
-    esac
+    [ "$platform" = linux ] || return 0
+    sed -e 's/-lstdc++/-Wl,-Bstatic -lstdc++ -Wl,-Bdynamic/' \
+        -e 's/ -lgcc_s//g' "$1" > "$1.tmp"
     mv "$1.tmp" "$1"
 }
 
@@ -230,17 +251,28 @@ build_x265() {
     cmake -S "$s" -B "$b/10" $(cmake_common) $lib -DHIGH_BIT_DEPTH=ON -DEXPORT_C_API=OFF
     cmake --build "$b/10" -j "$jobs"
     mkdir -p "$b/8"
-    cp "$b/12/libx265.a" "$b/8/libx265_main12.a"
-    cp "$b/10/libx265.a" "$b/8/libx265_main10.a"
+    # With MSVC's naming the static library is x265-static.lib, and the
+    # merged one is x265.lib, which x265.pc's -lx265 names there.
+    a=a in=libx265.a out=libx265.a
+    [ "$platform" != windows ] || a=lib in=x265-static.lib out=x265.lib
+    cp "$b/12/$in" "$b/8/libx265_main12.$a"
+    cp "$b/10/$in" "$b/8/libx265_main10.$a"
     # shellcheck disable=SC2046
     cmake -S "$s" -B "$b/8" $(cmake_common) $lib \
-        "-DEXTRA_LIB=x265_main10.a;x265_main12.a" "-DEXTRA_LINK_FLAGS=-L$b/8" \
+        "-DEXTRA_LIB=x265_main10.$a;x265_main12.$a" "-DEXTRA_LINK_FLAGS=-L$b/8" \
         -DLINKED_10BIT=ON -DLINKED_12BIT=ON
     cmake --build "$b/8" -j "$jobs"
     cmake --install "$b/8"
     case "$platform" in
         macos)
             libtool -static -o "$prefix/lib/libx265.a" "$b/8/libx265.a" "$b/8/libx265_main10.a" "$b/8/libx265_main12.a"
+            ;;
+        windows)
+            # llvm-lib keeps members whose names repeat across the three
+            # depths, and indexes their bitcode symbols.
+            rm -f "$prefix/lib/$out"
+            llvm-lib -nologo "-out:$(native_path "$prefix/lib/$out")" "$(native_path "$b/8/$in")" \
+                "$(native_path "$b/8/libx265_main10.$a")" "$(native_path "$b/8/libx265_main12.$a")"
             ;;
         *)
             # GNU ar's MRI script; it keeps members whose names repeat
@@ -255,8 +287,15 @@ build_x265() {
     static_cxx_pc "$prefix/lib/pkgconfig/x265.pc"
     # x265.pc leaves out -lpthread on purpose, but glibc before 2.34 keeps
     # threads and semaphores in libpthread, so a static link needs it named.
-    if [ "$platform" = linux ]; then
-        sed 's/^Libs.private:.*/& -lpthread/' "$prefix/lib/pkgconfig/x265.pc" > "$prefix/lib/pkgconfig/x265.pc.tmp"
+    # With MSVC it names no Windows library, but its thread pool reads the
+    # registry (advapi32).
+    private=
+    case "$platform" in
+        linux) private=-lpthread ;;
+        windows) private=-ladvapi32 ;;
+    esac
+    if [ -n "$private" ]; then
+        sed "s/^Libs.private:.*/& $private/" "$prefix/lib/pkgconfig/x265.pc" > "$prefix/lib/pkgconfig/x265.pc.tmp"
         mv "$prefix/lib/pkgconfig/x265.pc.tmp" "$prefix/lib/pkgconfig/x265.pc"
     fi
 }
@@ -266,8 +305,9 @@ build_opus() {
     s=$(src_of opus) || return 1
     b="$build_root/opus"
     # No deep PLC, DRED or OSCE: they need model data from outside the tree.
+    # It picks its MSVC runtime itself: the static one.
     # shellcheck disable=SC2046
-    cmake -S "$s" -B "$b" $(cmake_common) \
+    cmake -S "$s" -B "$b" $(cmake_common) -DOPUS_STATIC_RUNTIME=ON \
         -DOPUS_BUILD_PROGRAMS=OFF -DOPUS_BUILD_TESTING=OFF -DOPUS_BUILD_SHARED_LIBRARY=OFF \
         -DOPUS_DRED=OFF -DOPUS_OSCE=OFF -DOPUS_CUSTOM_MODES=OFF \
         -DOPUS_INSTALL_PKG_CONFIG_MODULE=ON -DOPUS_INSTALL_CMAKE_CONFIG_MODULE=OFF
@@ -285,6 +325,9 @@ build_dav1d() {
         "-Dc_args=$CFLAGS_SECTIONS $CFLAGS_PATHS $CFLAGS_LTO"
     ninja -C "$b" -j "$jobs"
     ninja -C "$b" install
+    # meson names the static library libdav1d.a with every compiler; clang
+    # reads ffmpeg's -ldav1d as dav1d.lib for the MSVC target.
+    [ "$platform" != windows ] || cp "$prefix/lib/libdav1d.a" "$prefix/lib/dav1d.lib"
 }
 
 # --- Linux and Windows only ---------------------------------------------------
@@ -299,10 +342,9 @@ build_zlib() {
         -DZLIB_BUILD_SHARED=OFF -DZLIB_BUILD_STATIC=ON -DZLIB_BUILD_TESTING=OFF
     cmake --build "$b" -j "$jobs"
     cmake --install "$b"
-    # zlib names its static library libzs.a on Windows; ffmpeg links -lz.
-    if [ "$platform" = windows ] && [ -f "$prefix/lib/libzs.a" ]; then
-        cp "$prefix/lib/libzs.a" "$prefix/lib/libz.a"
-    fi
+    # zlib names its static library libzs.lib with MSVC's naming; clang reads
+    # ffmpeg's -lz as z.lib.
+    [ "$platform" != windows ] || cp "$prefix/lib/libzs.lib" "$prefix/lib/z.lib"
 }
 
 # NVENC, NVDEC and CUDA headers; the driver libraries load at run time.
@@ -372,23 +414,24 @@ build_libvpl() {
     need cmake libvpl && need ninja libvpl || return 1
     s=$(src_of libvpl) || return 1
     b="$build_root/libvpl"
-    # Its MinGW stand-in for wcscpy_s is a statement macro, which breaks the
-    # expression use in mingw-w64's stralign.h when windows.h comes after
-    # it. Reading windows.h first keeps the real function there.
-    [ "$platform" != windows ] || CXXFLAGS="$CXXFLAGS -include windows.h"
     # In the container image the Quick Sync runtime sits in PREFIX/lib, which
     # the dispatcher then searches too (after its system folders).
     libdir_search=OFF
     [ "$container" != 1 ] || libdir_search=ON
+    # It picks its MSVC runtime itself: the static one.
     # shellcheck disable=SC2046
     cmake -S "$s" -B "$b" $(cmake_common) \
         -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=OFF -DINSTALL_EXAMPLES=OFF \
-        "-DENABLE_LIBDIR_IN_RUNTIME_SEARCH=$libdir_search"
+        "-DENABLE_LIBDIR_IN_RUNTIME_SEARCH=$libdir_search" -DUSE_MSVC_STATIC_RUNTIME=ON
     cmake --build "$b" -j "$jobs"
     cmake --install "$b"
     # libvpl is C++, but its vpl.pc names the C++ runtime only for a shared
-    # build (CXX_LIB); a static link needs it too.
-    sed 's/^Libs.private:.*/& -lstdc++/' "$prefix/lib/pkgconfig/vpl.pc" > "$prefix/lib/pkgconfig/vpl.pc.tmp"
+    # build (CXX_LIB); a static link needs it too. With MSVC the static C++
+    # runtime comes with the C runtime instead, but vpl.pc names none of the
+    # Windows libraries libvpl calls (registry, COM, GDI).
+    private=-lstdc++
+    [ "$platform" != windows ] || private="-ladvapi32 -lole32 -lgdi32 -luuid"
+    sed "s/^Libs.private:.*/& $private/" "$prefix/lib/pkgconfig/vpl.pc" > "$prefix/lib/pkgconfig/vpl.pc.tmp"
     mv "$prefix/lib/pkgconfig/vpl.pc.tmp" "$prefix/lib/pkgconfig/vpl.pc"
     static_cxx_pc "$prefix/lib/pkgconfig/vpl.pc"
 }
