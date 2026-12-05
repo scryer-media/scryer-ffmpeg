@@ -151,23 +151,17 @@ encoder rawvideo           all - the hardware decode probe writes -c:v rawvideo 
 encoder libsvtav1          all libsvtav1 AV1 software encoder (probe SOFTWARE_VIDEO)
 encoder libaom_av1         all libaom AV1 software encoder (probe SOFTWARE_VIDEO, libaom-av1)
 encoder libx265            all libx265 HEVC software encoder (probe SOFTWARE_VIDEO)
-encoder h264_videotoolbox  macos - VideoToolbox H.264
 encoder hevc_videotoolbox  macos - VideoToolbox HEVC
 encoder av1_nvenc          linux,windows nvenc NVENC AV1
 encoder hevc_nvenc         linux,windows nvenc NVENC HEVC
-encoder h264_nvenc         linux,windows nvenc NVENC H.264
 encoder av1_vaapi          linux vaapi VA-API AV1
 encoder hevc_vaapi         linux vaapi VA-API HEVC
-encoder h264_vaapi         linux vaapi VA-API H.264
 encoder av1_qsv            linux,windows libvpl Quick Sync AV1
 encoder hevc_qsv           linux,windows libvpl Quick Sync HEVC
-encoder h264_qsv           linux,windows libvpl Quick Sync H.264
 encoder av1_vulkan         linux,windows vulkan Vulkan video AV1
 encoder hevc_vulkan        linux,windows vulkan Vulkan video HEVC
-encoder h264_vulkan        linux,windows vulkan Vulkan video H.264
 encoder av1_amf            windows amf AMF AV1
 encoder hevc_amf           windows amf AMF HEVC
-encoder h264_amf           windows amf AMF H.264
 
 # --- Audio encoders -----------------------------------------------------------
 
