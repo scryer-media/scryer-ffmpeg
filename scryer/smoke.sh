@@ -1,0 +1,200 @@
+#!/bin/sh
+# Smoke test a built ffmpeg in the transcode worker's argument shapes.
+#
+#   scryer/smoke.sh FFMPEG [WORK_DIR]
+#
+# Uses FFMPEG alone: it makes its own synthetic sources, runs each software
+# encoder and the Opus side stream the way the worker composes a pass, then
+# decodes every output with the same binary and checks frame counts, segment
+# cut points, pixel formats and the audio layout. One line per check; exits
+# non-zero if any check fails. WORK_DIR defaults to a new temporary folder.
+#
+# The build has no audio source filter and no PCM encoder, so the PCM source
+# is written by mkv_pcm below: a few fixed EBML elements around a square
+# wave, in plain sh and printf.
+
+set -u
+
+ff=${1:?usage: smoke.sh FFMPEG [WORK_DIR]}
+case "$ff" in /*) ;; *) ff="$(pwd)/$ff" ;; esac
+work=${2:-$(mktemp -d "${TMPDIR:-/tmp}/scryer-smoke.XXXXXX")}
+mkdir -p "$work" && cd "$work" || exit 2
+
+failed=0
+pass() { echo "PASS $*"; }
+fail() { echo "FAIL $*"; failed=1; }
+skip() { echo "SKIP $*"; }
+
+ffq() { "$ff" -nostdin -hide_banner -v error -y "$@"; }
+
+# Frames a decode of the input options "$@" produces, from ffmpeg's own
+# progress report. The build has no null muxer, so frames go to Matroska as
+# rawvideo, the way the worker's decode probe writes them. Matroska takes
+# raw 8-bit 4:2:0 only, so deeper sources are converted first.
+decoded_frames() {
+    ffq "$@" -map 0:v:0 -vf format=yuv420p -c:v rawvideo -f matroska -progress pipe:1 /dev/null 2> decode.err |
+        sed -n 's/^frame=//p' | tail -n 1
+}
+
+# The first video stream line ffmpeg prints for a file.
+video_line() {
+    "$ff" -nostdin -hide_banner -i "$1" 2>&1 | grep 'Video:' | head -n 1
+}
+
+has_decoder() { "$ff" -hide_banner -decoders 2>/dev/null | grep -q " $1 "; }
+has_encoder() { "$ff" -hide_banner -encoders 2>/dev/null | grep -q " $1 "; }
+
+# --- PCM source: Matroska, 16-bit PCM ----------------------------------------
+
+# One byte per hex argument.
+bytes() {
+    for h in "$@"; do
+        # shellcheck disable=SC2059
+        printf "\\$(printf %03o $((0x$h)))"
+    done
+}
+
+# An EBML size as eight bytes: 0x01 then the size in seven bytes.
+size8() {
+    bytes 01
+    i=6
+    while [ $i -ge 0 ]; do
+        # shellcheck disable=SC2059
+        printf "\\$(printf %03o $((($1 >> (8 * i)) & 255)))"
+        i=$((i - 1))
+    done
+}
+
+# mkv_pcm OUT SECONDS: 5.1 at 44.1 kHz, a 490 Hz square wave on every
+# channel, one 100 ms block per cluster.
+mkv_pcm() {
+    out=$1 secs=$2
+    rate=44100 ch=6 block=4410 half=45
+    # One period: 45 frames at +8000, 45 at -8000 (little endian).
+    : > hi.bin; : > lo.bin
+    n=0; while [ $n -lt $ch ]; do bytes 40 1f >> hi.bin; bytes c0 e0 >> lo.bin; n=$((n + 1)); done
+    : > period.bin
+    n=0; while [ $n -lt $half ]; do cat hi.bin >> period.bin; n=$((n + 1)); done
+    n=0; while [ $n -lt $half ]; do cat lo.bin >> period.bin; n=$((n + 1)); done
+    : > pcm.bin
+    n=0; while [ $n -lt $((block / (2 * half))) ]; do cat period.bin >> pcm.bin; n=$((n + 1)); done
+    payload=$((block * ch * 2))
+    {
+        # EBML header: DocType matroska, DocTypeVersion 4, DocTypeReadVersion 2.
+        bytes 1a 45 df a3 93  42 82 88; printf matroska; bytes 42 87 81 04  42 85 81 02
+        # Segment of unknown size.
+        bytes 18 53 80 67 01 ff ff ff ff ff ff ff
+        # Info: TimecodeScale 1 ms.
+        bytes 15 49 a9 66 87  2a d7 b1 83 0f 42 40
+        # Tracks: one audio track, A_PCM/INT/LIT, 44100 Hz, 6 channels, 16 bit.
+        bytes 16 54 ae 6b ae  ae ac  d7 81 01  73 c5 81 01  83 81 02  86 8d; printf A_PCM/INT/LIT
+        bytes e1 91  b5 88 40 e5 88 80 00 00 00 00  9f 81 06  62 64 81 10
+        t=0 ms=0
+        while [ $t -lt $((secs * rate)) ]; do
+            ms=$((t * 1000 / rate))
+            # Cluster: Timecode (2 bytes) then one SimpleBlock.
+            bytes 1f 43 b6 75; size8 $((4 + 1 + 8 + 4 + payload))
+            bytes e7 82 $(printf '%02x %02x' $((ms >> 8)) $((ms & 255)))
+            bytes a3; size8 $((4 + payload)); bytes 81 00 00 80
+            cat pcm.bin
+            t=$((t + block))
+        done
+    } > "$out"
+    rm -f hi.bin lo.bin period.bin pcm.bin
+}
+
+# --- Sources ------------------------------------------------------------------
+
+# 4 s at 24 fps (96 frames) of HEVC from libx265.
+src=src.mkv
+if ffq -filter_complex "testsrc2=s=640x360:r=24:d=4,format=yuv420p" -c:v libx265 -preset ultrafast \
+        -x265-params log-level=error -f matroska "$src" 2> source.err; then
+    n=$(decoded_frames -i "$src")
+    [ "$n" = 96 ] && pass "source video: 96 frames" || fail "source video: $n frames, expected 96"
+else
+    fail "source video: $(tail -n 1 source.err)"; exit 1
+fi
+
+if mkv_pcm pcm51.mkv 6 && "$ff" -nostdin -hide_banner -i pcm51.mkv 2>&1 | grep -q 'pcm_s16le, 44100 Hz, 5.1'; then
+    pass "source audio: pcm_s16le 44100 Hz 5.1"
+else
+    fail "source audio: ffmpeg did not read the PCM source"
+fi
+
+# --- Video passes: the reference composer's shape -----------------------------
+#
+# A restart at 1.5 s inside a 4 s source, key frames forced at 1.5 and 2.5,
+# and one cut. -force_key_frames takes timestamps (absolute under -copyts);
+# -segment_times counts from the first packet, so the cut at 2.5 is 1.0.
+# Expected: two segments, 1.5-2.5 and 2.5-4.0, 24 + 36 = 60 frames.
+
+av1_decode=
+if has_decoder libdav1d; then
+    av1_decode="-c:v libdav1d"
+elif [ "$(uname -s)" = Darwin ]; then
+    av1_decode="-hwaccel videotoolbox"
+fi
+
+video_pass() {
+    name=$1 enc=$2 codec=$3 pixfmt=$4; shift 4
+    if ! has_encoder "$enc"; then fail "$name: encoder $enc is not in this build"; return; fi
+    rm -f "$name"_*.mkv "$name.csv"
+    if ! ffq -copyts -ss 1.5 -f matroska -i "$src" -map 0:v:0 -vf trim=start=1.5 \
+            -c:v "$enc" "$@" -force_key_frames 1.5,2.5 -avoid_negative_ts disabled \
+            -f segment -segment_times 1.0 -segment_format matroska \
+            -segment_list "$name.csv" -segment_list_type csv "${name}_%04d.mkv" 2> "$name.err"; then
+        fail "$name: $(tail -n 1 "$name.err")"; return
+    fi
+    cuts=$(cut -d, -f2,3 "$name.csv" | tr '\n' ' ')
+    [ "$cuts" = "0.000000,2.500000 2.500000,4.000000 " ] &&
+        pass "$name: segments $cuts" || fail "$name: segments $cuts, expected cuts at 2.5"
+    line=$(video_line "${name}_0000.mkv")
+    case "$line" in
+        *"Video: $codec"*"$pixfmt("*) pass "$name: $codec $pixfmt" ;;
+        *) fail "$name: stream is '$line', expected $codec $pixfmt" ;;
+    esac
+    if [ "$codec" = av1 ] && [ -z "$av1_decode" ]; then
+        skip "$name: no AV1 decoder in this build (libdav1d not linked, no hardware decode)"
+        return
+    fi
+    total=0 counts=
+    for f in "${name}"_*.mkv; do
+        dec=
+        [ "$codec" = av1 ] && dec=$av1_decode
+        # shellcheck disable=SC2086
+        n=$(decoded_frames $dec -i "$f")
+        counts="$counts$n "
+        total=$((total + ${n:-0}))
+    done
+    [ "$counts" = "24 36 " ] && pass "$name: decoded $counts= $total frames" ||
+        fail "$name: decoded ${counts}frames, expected 24 36"
+}
+
+video_pass svtav1   libsvtav1  av1  yuv420p      -preset 8 -crf 35 -g 48 -svtav1-params tune=0:film-grain=8
+video_pass aom      libaom-av1 av1  yuv420p      -cpu-used 6 -crf 40 -g 48
+video_pass x265_8   libx265    hevc yuv420p      -forced-idr 1 -preset fast -crf 28 -x265-params log-level=error
+video_pass x265_10  libx265    hevc yuv420p10le  -pix_fmt yuv420p10le -forced-idr 1 -preset fast -crf 28 -x265-params log-level=error
+video_pass x265_12  libx265    hevc yuv420p12le  -pix_fmt yuv420p12le -forced-idr 1 -preset fast -crf 28 -x265-params log-level=error
+
+# --- Opus side stream: 5.1 at 44.1 kHz to stereo 48 kHz, Matroska on stdout ---
+
+if ffq -copyts -f matroska -i pcm51.mkv -map 0:a:0 \
+        -filter:a "asetpts=expr=PTS,atrim=start_pts=0,aresample=sample_rate=48000" \
+        -c:a libopus -ac 2 -b:a 160k -avoid_negative_ts disabled -f matroska pipe:1 > side.mka 2> opus.err; then
+    line=$("$ff" -nostdin -hide_banner -i side.mka 2>&1 | grep 'Audio:')
+    case "$line" in
+        *"Audio: opus, 48000 Hz, stereo"*) pass "opus: opus 48000 Hz stereo" ;;
+        *) fail "opus: stream is '$line'" ;;
+    esac
+    # Decode it back; ffmpeg's progress gives the decoded duration.
+    us=$(ffq -i side.mka -map 0:a:0 -c:a libopus -b:a 64k -f matroska -progress pipe:1 /dev/null 2> opus.err |
+        sed -n 's/^out_time_us=//p' | tail -n 1)
+    ms=$(( ${us:-0} / 1000 ))
+    [ "$ms" -ge 5900 ] && [ "$ms" -le 6100 ] && pass "opus: decoded ${ms} ms of 6000" ||
+        fail "opus: decoded ${ms} ms, expected about 6000"
+else
+    fail "opus: $(tail -n 1 opus.err)"
+fi
+
+echo "work dir: $work"
+exit $failed
