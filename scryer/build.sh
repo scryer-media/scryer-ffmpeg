@@ -29,7 +29,8 @@
 # Runs on macOS (arm64), Linux (x86_64) and Windows (x86_64). On Windows it
 # runs in MSYS2's bash with the UCRT64 tools (make, nasm, pkgconf), the MSVC
 # x64 environment imported (vcvars64: INCLUDE, LIB, and rc.exe on PATH) and
-# LLVM's clang, lld-link, llvm-ar and llvm-nm on PATH (build.conf).
+# clang, lld-link, llvm-ar, llvm-nm and llvm-strip from the LLVM release
+# build.conf's WINDOWS_LLVM names first on PATH.
 
 set -eu
 
@@ -174,6 +175,15 @@ if [ "$platform" = windows ]; then
     INCLUDE="$(cygpath -m "$deps_prefix/include");$INCLUDE"
     LIB="$(cygpath -m "$deps_prefix/lib");$LIB"
     export INCLUDE LIB
+    # The LLVM release build.conf pins, the one deps.sh compiled with: its
+    # bitcode is read by this release's linker.
+    llvm=$(conf WINDOWS_LLVM)
+    for t in clang lld-link; do
+        case "$("$t" --version 2>/dev/null | head -n 1)" in
+            *" $llvm "*) ;;
+            *) echo "$t on PATH is not LLVM $llvm (build.conf WINDOWS_LLVM): put that release's bin folder first on PATH" >&2; exit 1 ;;
+        esac
+    done
 fi
 
 # Archives carry no member dates, so two builds give the same bytes.

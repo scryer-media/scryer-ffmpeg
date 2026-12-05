@@ -37,7 +37,8 @@
 # Runs on macOS (arm64), Linux (x86_64) and Windows (x86_64). On Windows it
 # runs in MSYS2's bash with the UCRT64 tools (cmake, ninja, nasm, python3,
 # make), the MSVC x64 environment imported (vcvars64: INCLUDE and LIB) and
-# LLVM's clang-cl, lld-link and llvm-lib on PATH.
+# clang-cl, lld-link and llvm-lib from the LLVM release build.conf's
+# WINDOWS_LLVM names first on PATH.
 
 set -eu
 
@@ -120,6 +121,15 @@ if [ "$platform" = windows ]; then
         echo "INCLUDE and LIB are not set: import the MSVC environment (vcvars64) first" >&2
         exit 1
     fi
+    # The LLVM release build.conf pins (WINDOWS_LLVM): ffmpeg's link reads
+    # the libraries' bitcode with that release's linker.
+    llvm=$(conf LLVM)
+    for t in clang-cl lld-link; do
+        case "$("$t" --version 2>/dev/null | head -n 1)" in
+            *" $llvm "*) ;;
+            *) echo "$t on PATH is not LLVM $llvm (build.conf WINDOWS_LLVM): put that release's bin folder first on PATH" >&2; exit 1 ;;
+        esac
+    done
     CFLAGS_SECTIONS="-Gy -Gw"
     CFLAGS_PATHS="-clang:-ffile-prefix-map=$(native_path "$src_dir")/= -clang:-ffile-prefix-map=$(native_path "$build_root")/="
     # CMake and meson take the compilers and archiver from the environment,
