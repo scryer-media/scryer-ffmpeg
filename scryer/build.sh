@@ -6,8 +6,8 @@
 #                   [--jobs N] [--configure-only]
 #
 # Configures out of tree from build.conf and components.txt, then builds the
-# ffmpeg program alone. The stripped binary is DIR/ffmpeg; the configure
-# command line is kept in DIR/scryer-configure.txt.
+# ffmpeg program alone. The stripped binary is DIR/ffmpeg (ffmpeg.exe on
+# Windows); the configure command line is kept in DIR/scryer-configure.txt.
 #
 # --build-dir defaults to .build/ffmpeg-build, and a default build also
 #             installs its binary at .build/ffmpeg. The folder must be new or
@@ -21,11 +21,12 @@
 #             every component in components.txt that needs it.
 # --without   drops an external library from build.conf's lists, with every
 #             component that needs it.
+# --rpath     Linux: records DIR as the binary's RUNPATH, for the container
+#             image, where the shared libraries from deps.sh --container live
+#             at DIR. The standalone builds pass none.
 # This script fetches and builds no dependency; fetch.sh and deps.sh do.
 #
-# The macOS (arm64) and Linux (x86_64) builds have been run. The Windows path
-# is written from ffmpeg's configure and has never been run; the script warns
-# when it takes it.
+# Runs on macOS (arm64), Linux (x86_64) and Windows (x86_64, MSYS2 UCRT64).
 
 set -eu
 
@@ -39,9 +40,11 @@ externals=
 without=
 jobs=
 configure_only=0
+rpath=
 
 while [ $# -gt 0 ]; do
     case "$1" in
+        --rpath) rpath=$2; shift 2 ;;
         --platform) platform=$2; shift 2 ;;
         --build-dir) build_dir=$2; shift 2 ;;
         --deps-prefix) deps_prefix=$2; shift 2 ;;
@@ -62,11 +65,7 @@ if [ -z "$platform" ]; then
     esac
 fi
 case "$platform" in
-    macos|linux) ;;
-    windows)
-        echo "WARNING: ffmpeg for $platform has never been built with this script;" \
-            "this path is written from configure, not run." >&2
-        ;;
+    macos|linux|windows) ;;
     *) echo "unknown platform: $platform" >&2; exit 2 ;;
 esac
 
@@ -125,6 +124,7 @@ set -- \
 # path lands in the configuration line the binary prints.
 cflags=$(conf "${upper}_CFLAGS")
 ldflags=$(conf "${upper}_LDFLAGS")
+[ -z "$rpath" ] || ldflags="$ldflags -Wl,-rpath,$rpath -Wl,--enable-new-dtags"
 
 # Only the private prefix: never a system or package-manager .pc file.
 PKG_CONFIG_LIBDIR="$deps_prefix/lib/pkgconfig"
@@ -176,10 +176,13 @@ grep -q '^#define CONFIG_NONFREE 0' config.h || { echo "nonfree is enabled" >&2;
 if [ -z "$jobs" ]; then
     jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
 fi
-make -j "$jobs" ffmpeg
-echo "built $build_dir/ffmpeg"
+# The make target is the file name, which has .exe on Windows.
+exe=
+[ "$platform" != windows ] || exe=.exe
+make -j "$jobs" "ffmpeg$exe"
+echo "built $build_dir/ffmpeg$exe"
 if [ -n "$install" ]; then
-    cp "$build_dir/ffmpeg" "$install.tmp"
-    mv -f "$install.tmp" "$install"
-    echo "installed $install"
+    cp "$build_dir/ffmpeg$exe" "$install$exe.tmp"
+    mv -f "$install$exe.tmp" "$install$exe"
+    echo "installed $install$exe"
 fi

@@ -12,6 +12,17 @@
 #   linux    the same, plus zlib nvcodec vulkan_headers libdrm libva libvpl
 #   windows  the same, plus zlib nvcodec vulkan_headers amf libvpl
 #
+# --container builds for the worker's container image (Linux only,
+# container/Dockerfile): the linux set with libdrm_shared in place of
+# libdrm, plus the GPU user space the image ships, built shared with a
+# RUNPATH of PREFIX/lib so no loader configuration is needed where it runs:
+#
+#   container  zlib nvcodec vulkan_headers libdrm_shared libva libvpl
+#              svtav1 aom x265 opus dav1d gmmlib media_driver vpl_gpu_rt
+#              mesa vulkan_loader
+#
+# The static standalone builds never take these paths.
+#
 # Sources come from fetch.sh (default .build/deps/src) and must already be
 # fetched and verified. The prefix defaults to .build/deps/prefix; build.sh
 # reads it with --deps-prefix. Build trees go under --build-root, default
@@ -20,9 +31,7 @@
 # dav1d, libdrm and libva build with meson, run from its pinned checkout
 # (sources.txt) with the host's python3; it is never installed.
 #
-# The macOS (arm64) and Linux (x86_64) builds have been run. The Windows
-# build, and amf, are written from the libraries' own build files and have
-# never been run; the script says so when it gets there.
+# Runs on macOS (arm64), Linux (x86_64) and Windows (x86_64, MSYS2 UCRT64).
 
 set -eu
 
@@ -33,9 +42,12 @@ prefix="$root/.build/deps/prefix"
 build_root="$root/.build/deps/build"
 platform=
 jobs=
+# Inherited by the per-library child (--one) through the environment.
+container=${SCRYER_DEPS_CONTAINER:-0}
 
 while [ $# -gt 0 ]; do
     case "$1" in
+        --container) container=1; shift ;;
         --src-dir) src_dir=$2; shift 2 ;;
         --prefix) prefix=$2; shift 2 ;;
         --build-root) build_root=$2; shift 2 ;;
@@ -54,6 +66,13 @@ if [ -z "$platform" ]; then
         *) echo "unknown host; pass --platform" >&2; exit 2 ;;
     esac
 fi
+SCRYER_DEPS_CONTAINER=$container
+export SCRYER_DEPS_CONTAINER
+if [ "$container" = 1 ]; then
+    [ "$platform" = linux ] || { echo "--container builds for linux only" >&2; exit 2; }
+    [ $# -gt 0 ] || set -- zlib nvcodec vulkan_headers libdrm_shared libva libvpl \
+        svtav1 aom x265 opus dav1d gmmlib media_driver vpl_gpu_rt mesa vulkan_loader
+fi
 if [ $# -eq 0 ]; then
     case "$platform" in
         macos) set -- svtav1 aom x265 opus dav1d ;;
@@ -69,8 +88,12 @@ mkdir -p "$prefix" "$build_root"
 # Every library: release, static, unused sections removable at link time.
 CFLAGS_SECTIONS="-ffunction-sections -fdata-sections"
 # Source paths in assertion strings are relative, so the binary carries no
-# path from the build machine.
-CFLAGS_PATHS="-ffile-prefix-map=$src_dir/= -ffile-prefix-map=$build_root/="
+# path from the build machine. On Windows the compiler sees C:/ paths, not
+# MSYS2's /c/ ones.
+native_path() {
+    if [ "$platform" = windows ]; then cygpath -m "$1"; else echo "$1"; fi
+}
+CFLAGS_PATHS="-ffile-prefix-map=$(native_path "$src_dir")/= -ffile-prefix-map=$(native_path "$build_root")/="
 # CMake takes these from the environment on a first configure.
 CFLAGS="$CFLAGS_SECTIONS $CFLAGS_PATHS"
 CXXFLAGS="$CFLAGS_SECTIONS $CFLAGS_PATHS"
@@ -84,6 +107,18 @@ export ZERO_AR_DATE SOURCE_DATE_EPOCH
 PKG_CONFIG_LIBDIR="$prefix/lib/pkgconfig"
 PKG_CONFIG_PATH=
 export PKG_CONFIG_LIBDIR PKG_CONFIG_PATH
+# Container image: shared libraries find one another, and the drivers find
+# theirs, through a RUNPATH of the prefix, which is the path they are
+# installed at in the image. Meson and CMake take LDFLAGS from the
+# environment on a first configure; the CMake builds also set it as their
+# install RUNPATH (cmake_rpath).
+if [ "$container" = 1 ]; then
+    LDFLAGS="-Wl,-rpath,$prefix/lib -Wl,--enable-new-dtags -Wl,--as-needed -Wl,--gc-sections -Wl,-O1"
+    export LDFLAGS
+fi
+cmake_rpath() {
+    echo "-DCMAKE_INSTALL_RPATH=$prefix/lib" -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON
+}
 # Words without spaces only: callers expand this unquoted.
 cmake_common() {
     echo -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -116,18 +151,6 @@ need_asm() {
     esac
 }
 
-# The paths run so far: every macOS and Linux library.
-verified() {
-    case "$platform" in macos|linux) return 0 ;; esac
-    return 1
-}
-
-warn_unverified() {
-    verified "$1" && return 0
-    echo "WARNING: $1 on $platform has never been built with this script;" \
-        "this path is written from the library's build files, not run." >&2
-}
-
 src_of() {
     d="$src_dir/$1"
     [ -d "$d" ] || { echo "$1: no source at $d; run fetch.sh" >&2; return 1; }
@@ -137,11 +160,18 @@ src_of() {
 # A C++ library's pkg-config file names libstdc++ for a shared link. On
 # Linux the binary carries libstdc++ itself, so the C++ runtime of the build
 # host is never needed where it runs. Windows links everything static
-# already (build.conf), and macOS uses the system libc++.
+# already (build.conf), but MinGW's libgcc_s.a is the import library of
+# libgcc_s_seh-1.dll, so -static still links that DLL: -lgcc_s goes. macOS
+# uses the system libc++.
 static_cxx_pc() {
-    [ "$platform" = linux ] || return 0
-    sed -e 's/-lstdc++/-Wl,-Bstatic -lstdc++ -Wl,-Bdynamic/' \
-        -e 's/ -lgcc_s//g' "$1" > "$1.tmp"
+    case "$platform" in
+        linux)
+            sed -e 's/-lstdc++/-Wl,-Bstatic -lstdc++ -Wl,-Bdynamic/' \
+                -e 's/ -lgcc_s//g' "$1" > "$1.tmp"
+            ;;
+        windows) sed -e 's/ -lgcc_s//g' "$1" > "$1.tmp" ;;
+        *) return 0 ;;
+    esac
     mv "$1.tmp" "$1"
 }
 
@@ -149,10 +179,12 @@ build_svtav1() {
     need cmake svtav1 && need ninja svtav1 && need_asm svtav1 || return 1
     s=$(src_of svtav1) || return 1
     b="$build_root/svtav1"
+    # SVT-AV1 writes its library to <source>/Bin unless told otherwise; keep
+    # it in the build tree so the source stays untouched (and may be read-only).
     # shellcheck disable=SC2046
     cmake -S "$s" -B "$b" $(cmake_common) \
         -DBUILD_APPS=OFF -DBUILD_TESTING=OFF -DSVT_AV1_LTO=OFF \
-        -DEXCLUDE_HASH=ON -DREPRODUCIBLE_BUILDS=ON
+        -DEXCLUDE_HASH=ON -DREPRODUCIBLE_BUILDS=ON "-DCMAKE_OUTPUT_DIRECTORY=$b/Bin"
     cmake --build "$b" -j "$jobs"
     cmake --install "$b"
 }
@@ -206,13 +238,21 @@ build_x265() {
             ;;
         *)
             # GNU ar's MRI script; it keeps members whose names repeat
-            # across the three depths.
+            # across the three depths. The script names native paths: MSYS2
+            # converts arguments, not what ar reads on standard input.
             printf 'CREATE %s\nADDLIB %s\nADDLIB %s\nADDLIB %s\nSAVE\nEND\n' \
-                "$prefix/lib/libx265.a" "$b/8/libx265.a" "$b/8/libx265_main10.a" "$b/8/libx265_main12.a" | ar -M
+                "$(native_path "$prefix/lib/libx265.a")" "$(native_path "$b/8/libx265.a")" \
+                "$(native_path "$b/8/libx265_main10.a")" "$(native_path "$b/8/libx265_main12.a")" | ar -M
             ranlib "$prefix/lib/libx265.a"
             ;;
     esac
     static_cxx_pc "$prefix/lib/pkgconfig/x265.pc"
+    # x265.pc leaves out -lpthread on purpose, but glibc before 2.34 keeps
+    # threads and semaphores in libpthread, so a static link needs it named.
+    if [ "$platform" = linux ]; then
+        sed 's/^Libs.private:.*/& -lpthread/' "$prefix/lib/pkgconfig/x265.pc" > "$prefix/lib/pkgconfig/x265.pc.tmp"
+        mv "$prefix/lib/pkgconfig/x265.pc.tmp" "$prefix/lib/pkgconfig/x265.pc"
+    fi
 }
 
 build_opus() {
@@ -326,9 +366,18 @@ build_libvpl() {
     need cmake libvpl && need ninja libvpl || return 1
     s=$(src_of libvpl) || return 1
     b="$build_root/libvpl"
+    # Its MinGW stand-in for wcscpy_s is a statement macro, which breaks the
+    # expression use in mingw-w64's stralign.h when windows.h comes after
+    # it. Reading windows.h first keeps the real function there.
+    [ "$platform" != windows ] || CXXFLAGS="$CXXFLAGS -include windows.h"
+    # In the container image the Quick Sync runtime sits in PREFIX/lib, which
+    # the dispatcher then searches too (after its system folders).
+    libdir_search=OFF
+    [ "$container" != 1 ] || libdir_search=ON
     # shellcheck disable=SC2046
     cmake -S "$s" -B "$b" $(cmake_common) \
-        -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=OFF -DINSTALL_EXAMPLES=OFF
+        -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=OFF -DINSTALL_EXAMPLES=OFF \
+        "-DENABLE_LIBDIR_IN_RUNTIME_SEARCH=$libdir_search"
     cmake --build "$b" -j "$jobs"
     cmake --install "$b"
     # libvpl is C++, but its vpl.pc names the C++ runtime only for a shared
@@ -338,9 +387,137 @@ build_libvpl() {
     static_cxx_pc "$prefix/lib/pkgconfig/vpl.pc"
 }
 
+# --- Container image only (--container): shared GPU user space ----------------
+#
+# Installed at PREFIX in the build stage and copied to the same path in the
+# image, so every compiled-in path (libva's driver folder, the Vulkan ICD
+# manifest's library path) and RUNPATH holds there unchanged.
+
+need_container() {
+    [ "$container" = 1 ] || { echo "$1: builds for the container image only; pass --container" >&2; return 1; }
+}
+
+# Words without spaces only: callers expand this unquoted.
+cmake_shared() {
+    echo -G Ninja -DCMAKE_BUILD_TYPE=Release \
+        "-DCMAKE_INSTALL_PREFIX=$prefix" -DCMAKE_INSTALL_LIBDIR=lib \
+        -DBUILD_SHARED_LIBS=ON
+    cmake_rpath
+}
+
+# libdrm shared, with libdrm_amdgpu for Mesa's AMD drivers. Intel's drivers
+# carry their own DRM code and need the core library only.
+build_libdrm_shared() {
+    need_container libdrm_shared && need_meson libdrm_shared || return 1
+    s=$(src_of libdrm) || return 1
+    b="$build_root/libdrm-shared"
+    # shellcheck disable=SC2046
+    meson setup "$b" "$s" --buildtype=release --default-library=shared \
+        "--prefix=$prefix" --libdir=lib \
+        -Dintel=disabled -Dradeon=disabled -Damdgpu=enabled -Dnouveau=disabled \
+        -Dvmwgfx=disabled -Domap=disabled -Dexynos=disabled -Dfreedreno=disabled \
+        -Dtegra=disabled -Dvc4=disabled -Detnaviv=disabled -Dcairo-tests=disabled \
+        -Dman-pages=disabled -Dvalgrind=disabled -Dtests=false -Dudev=false \
+        "-Dc_args=$CFLAGS_SECTIONS $CFLAGS_PATHS"
+    ninja -C "$b" -j "$jobs"
+    ninja -C "$b" install
+}
+
+# Intel's graphics memory management library, for the iHD driver and the
+# Quick Sync runtime.
+build_gmmlib() {
+    need_container gmmlib && need cmake gmmlib && need ninja gmmlib || return 1
+    s=$(src_of gmmlib) || return 1
+    b="$build_root/gmmlib"
+    # shellcheck disable=SC2046
+    cmake -S "$s" -B "$b" $(cmake_shared) -DBUILD_TYPE=Release
+    cmake --build "$b" -j "$jobs"
+    cmake --install "$b"
+}
+
+# Intel's iHD VA-API driver, installed in libva's driver folder. No H.264
+# encoder of any kind, so AVC encode (VME and VDEnc) is left out; no C for
+# Media runtime (cmrtlib), which ffmpeg does not use.
+build_media_driver() {
+    need_container media_driver && need cmake media_driver && need ninja media_driver || return 1
+    s=$(src_of media-driver) || return 1
+    b="$build_root/media-driver"
+    # shellcheck disable=SC2046
+    cmake -S "$s" -B "$b" $(cmake_shared) \
+        -DBUILD_CMRTLIB=OFF -DMEDIA_BUILD_FATAL_WARNINGS=OFF -DINSTALL_DRIVER_SYSCONF=OFF \
+        -DAVC_Encode_VME_Supported=no -DAVC_Encode_VDEnc_Supported=no \
+        "-DLIBVA_DRIVERS_PATH=$prefix/lib/dri"
+    cmake --build "$b" -j "$jobs"
+    cmake --install "$b"
+}
+
+# Intel's Quick Sync GPU runtime (libmfx-gen), which the libvpl dispatcher
+# in ffmpeg loads. No H.264 encoder, and so no MPEG-2 or VP9 encoder, both
+# built on the H.264 encoder's VA-API structures (ffmpeg enables neither as
+# a Quick Sync encoder); no OpenCL. The video processing library includes
+# the encoding tools' headers but reaches them only through the MPEG-2
+# encoder's target, so that include folder is passed directly.
+build_vpl_gpu_rt() {
+    need_container vpl_gpu_rt && need cmake vpl_gpu_rt && need ninja vpl_gpu_rt || return 1
+    s=$(src_of vpl-gpu-rt) || return 1
+    b="$build_root/vpl-gpu-rt"
+    # shellcheck disable=SC2046
+    CXXFLAGS="$CXXFLAGS -I$s/_studio/shared/enctools/include" cmake -S "$s" -B "$b" $(cmake_shared) \
+        -DBUILD_TESTS=OFF -DBUILD_TOOLS=OFF -DBUILD_TUTORIALS=OFF -DENABLE_OPENCL=OFF \
+        -DENABLE_ITT=OFF -DENABLE_TEXTLOG=OFF -DENABLE_STAT=OFF \
+        -DMFX_ENABLE_H264_VIDEO_ENCODE=OFF -DMFX_ENABLE_MVC_VIDEO_ENCODE=OFF \
+        -DMFX_ENABLE_MPEG2_VIDEO_ENCODE=OFF -DMFX_ENABLE_VP9_VIDEO_ENCODE=OFF
+    cmake --build "$b" -j "$jobs"
+    cmake --install "$b"
+}
+
+# Mesa for AMD GPUs only: the radeonsi VA-API driver and the RADV Vulkan
+# driver, both compiling shaders with ACO, so no LLVM. No OpenGL, EGL, GBM,
+# GLX or window system, no shader cache (nothing written at run time), no
+# driconf XML, no tools. Video codecs: the decoders library sources hold,
+# and the HEVC and AV1 encoders; never H.264 encode.
+build_mesa() {
+    need_container mesa && need_meson mesa && need glslangValidator mesa || return 1
+    need bison mesa && need flex mesa || return 1
+    s=$(src_of mesa) || return 1
+    b="$build_root/mesa"
+    meson setup "$b" "$s" --buildtype=release "--prefix=$prefix" --libdir=lib \
+        -Dplatforms= -Dgallium-drivers=radeonsi -Dvulkan-drivers=amd \
+        -Dgallium-va=enabled -Dva-libs-path="$prefix/lib/dri" \
+        -Dvideo-codecs=h264dec,h265dec,h265enc,av1dec,av1enc,vp9dec,mpeg12dec,vc1dec \
+        -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Dglx=disabled -Degl=disabled \
+        -Dgbm=disabled -Dglvnd=disabled \
+        -Dllvm=disabled -Damd-use-llvm=false -Dgallium-rusticl=false -Dmicrosoft-clc=disabled \
+        -Dgallium-d3d12-video=disabled -Dgallium-mediafoundation=disabled \
+        -Dshader-cache=disabled -Dxmlconfig=disabled -Dexpat=disabled \
+        -Dzstd=disabled -Dzlib=disabled -Dvalgrind=disabled -Dlibunwind=disabled \
+        -Dlmsensors=disabled -Ddisplay-info=disabled -Dspirv-tools=disabled \
+        -Dintel-rt=disabled -Dintel-elk=false -Dperfetto=false -Dallow-fallback-for= \
+        -Dbuild-tests=false -Dtools= -Dvulkan-layers= -Dhtml-docs=disabled \
+        "-Dvulkan-icd-dir=$prefix/share/vulkan/icd.d" \
+        "-Dc_args=$CFLAGS_SECTIONS $CFLAGS_PATHS" "-Dcpp_args=$CFLAGS_SECTIONS $CFLAGS_PATHS"
+    ninja -C "$b" -j "$jobs"
+    ninja -C "$b" install
+}
+
+# The Vulkan loader (libvulkan.so.1) ffmpeg opens at run time. No window
+# system: ffmpeg uses Vulkan for video only.
+build_vulkan_loader() {
+    need_container vulkan_loader && need cmake vulkan_loader && need ninja vulkan_loader || return 1
+    s=$(src_of vulkan-loader) || return 1
+    b="$build_root/vulkan-loader"
+    # shellcheck disable=SC2046
+    cmake -S "$s" -B "$b" $(cmake_shared) "-DCMAKE_PREFIX_PATH=$prefix" \
+        -DBUILD_WSI_XCB_SUPPORT=OFF -DBUILD_WSI_XLIB_SUPPORT=OFF \
+        -DBUILD_WSI_XLIB_XRANDR_SUPPORT=OFF -DBUILD_WSI_WAYLAND_SUPPORT=OFF \
+        -DBUILD_TESTS=OFF \
+        "-DFALLBACK_DATA_DIRS=$prefix/share:/usr/local/share:/usr/share"
+    cmake --build "$b" -j "$jobs"
+    cmake --install "$b"
+}
+
 # One library per process, so set -e stops at its first failing step.
 if [ "$1" = --one ]; then
-    warn_unverified "$2"
     "build_$2"
     exit 0
 fi
@@ -349,6 +526,7 @@ status=0
 for name in "$@"; do
     case "$name" in
         svtav1|aom|x265|opus|dav1d|zlib|nvcodec|vulkan_headers|amf|libdrm|libva|libvpl) ;;
+        libdrm_shared|gmmlib|media_driver|vpl_gpu_rt|mesa|vulkan_loader) ;;
         *) echo "unknown library: $name" >&2; exit 2 ;;
     esac
     start=$(date +%s)

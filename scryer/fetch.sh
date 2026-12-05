@@ -1,12 +1,13 @@
 #!/bin/sh
 # Fetch the pinned external sources in sources.txt.
 #
-#   scryer/fetch.sh [--src-dir DIR] [--platform macos|linux|windows|all] [NAME]...
+#   scryer/fetch.sh [--src-dir DIR] [--platform macos|linux|windows|container|all] [NAME]...
 #
 # Clones each source at its tag (shallow, no submodules) into DIR/<name>,
 # default .build/deps/src, and fails unless the tree's commit is the
 # recorded one. An existing clone is checked, not fetched again. With names,
-# only those; otherwise every source for the platform.
+# only those; otherwise every source for the platform. container is the GPU
+# user space the container image adds to the linux set.
 
 set -eu
 

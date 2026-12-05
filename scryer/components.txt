@@ -196,3 +196,12 @@ hwaccel av1_d3d11va2       windows d3d11va -hwaccel d3d11va (AMF), and qsv on Wi
 hwaccel vp9_d3d11va2       windows d3d11va -hwaccel d3d11va (AMF), and qsv on Windows
 hwaccel mpeg2_d3d11va2     windows d3d11va -hwaccel d3d11va (AMF), and qsv on Windows
 hwaccel vc1_d3d11va2       windows d3d11va -hwaccel d3d11va (AMF), and qsv on Windows
+# The d3d11va2 hwaccels live in libavcodec's dxva2_<codec>.o, which the
+# Makefile builds only for the d3d11va hwaccel of that codec; without these
+# the d3d11va2 ones fail to link.
+hwaccel h264_d3d11va       windows d3d11va builds dxva2_h264.o for h264_d3d11va2
+hwaccel hevc_d3d11va       windows d3d11va builds dxva2_hevc.o for hevc_d3d11va2
+hwaccel av1_d3d11va        windows d3d11va builds dxva2_av1.o for av1_d3d11va2
+hwaccel vp9_d3d11va        windows d3d11va builds dxva2_vp9.o for vp9_d3d11va2
+hwaccel mpeg2_d3d11va      windows d3d11va builds dxva2_mpeg2.o for mpeg2_d3d11va2
+hwaccel vc1_d3d11va        windows d3d11va builds dxva2_vc1.o for vc1_d3d11va2
