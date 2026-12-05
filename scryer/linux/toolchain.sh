@@ -60,7 +60,7 @@ while [ $# -gt 0 ]; do
 done
 [ $# -gt 0 ] || set -- gcc mold llvm
 [ -n "$jobs" ] || jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
-mkdir -p "$prefix" "$build_root"
+mkdir -p "$build_root"
 
 src_of() {
     d="$src_dir/$1"
@@ -183,7 +183,7 @@ build_mold() {
     printf '%s\n' '[source.crates-io]' 'replace-with = "vendored"' '' \
         "[source.\"git+$1?rev=$3\"]" "git = \"$1\"" "rev = \"$3\"" 'replace-with = "vendored"' '' \
         '[source.vendored]' "directory = \"$v\"" > "$b/config.toml"
-    CARGO_HOME="$b/cargo-home" CC="$prefix/bin/gcc" \
+    CARGO_HOME="$b/cargo-home" RUSTC="$r/bin/rustc" CC="$prefix/bin/gcc" \
         CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER="$prefix/bin/gcc" \
         CARGO_PROFILE_RELEASE_STRIP=symbols \
         "$r/bin/cargo" build --release --locked --offline --config "$b/config.toml" \
@@ -240,6 +240,8 @@ for name in "$@"; do
         gcc|mold|llvm|mold-vendor) ;;
         *) echo "unknown tool: $name" >&2; exit 2 ;;
     esac
+    # mold-vendor installs nothing and runs without the prefix mounted.
+    [ "$name" = mold-vendor ] || mkdir -p "$prefix"
     start=$(date +%s)
     "build_$(echo "$name" | tr - _)"
     echo "TIME $name $(( $(date +%s) - start ))s ok"
