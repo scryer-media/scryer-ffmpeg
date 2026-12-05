@@ -1,0 +1,153 @@
+# Builds Scryer ffmpeg for Linux x86_64 two ways from the recipe in scryer/:
+#
+#   standalone  one static binary for any distribution with glibc 2.28 or
+#               newer, built in scryer/linux/Dockerfile's toolchain
+#   container   the transcode worker's distroless image with the GPU user
+#               space, built by scryer/container/Dockerfile
+#
+# Sources are fetched once per job by scryer/fetch.sh, which checks every
+# pinned commit; the builds themselves run without network access.
+
+name: scryer linux
+
+on:
+  push:
+    branches: ["scryer/**"]
+  pull_request:
+    branches: ["scryer/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scryer-linux-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  standalone:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch pinned sources
+        run: sh scryer/fetch.sh --platform linux
+
+      - name: Build the toolchain image
+        run: docker build -t scryer-ffmpeg-toolchain:ci scryer/linux
+
+      - name: Build the libraries and ffmpeg
+        run: |
+          mkdir -p "$RUNNER_TEMP/work/home"
+          run() {
+            docker run --rm --network none --user "$(id -u):$(id -g)" \
+              -e HOME=/w/work/home \
+              -v "$GITHUB_WORKSPACE:/w/src:ro" -v "$RUNNER_TEMP/work:/w/work" \
+              -w /w/work scryer-ffmpeg-toolchain:ci "$@"
+          }
+          jobs=$(nproc)
+          run sh /w/src/scryer/deps.sh --platform linux \
+            --src-dir /w/src/.build/deps/src --prefix /w/work/deps/prefix \
+            --build-root /w/work/deps/build --jobs "$jobs"
+          run sh /w/src/scryer/build.sh --platform linux \
+            --build-dir /w/work/ffmpeg --deps-prefix /w/work/deps/prefix --jobs "$jobs"
+
+      - name: Check the glibc floor and the runtime libraries
+        run: |
+          ff="$RUNNER_TEMP/work/ffmpeg/ffmpeg"
+          newest=$(objdump -T "$ff" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n 1)
+          echo "newest glibc symbol version: $newest"
+          [ "$(printf '%s\nGLIBC_2.28\n' "$newest" | sort -V | tail -n 1)" = GLIBC_2.28 ]
+          if objdump -T "$ff" | grep -E 'GLIBCXX_|CXXABI_'; then
+            echo "the binary imports the C++ runtime" >&2; exit 1
+          fi
+          needed=$(objdump -p "$ff" | awk '$1 == "NEEDED" { print $2 }')
+          echo "$needed"
+          if echo "$needed" | grep -E 'libstdc\+\+|libgcc_s'; then
+            echo "the binary needs a compiler runtime library" >&2; exit 1
+          fi
+          if "$ff" -hide_banner -encoders | grep -i 264; then
+            echo "the binary has an H.264 encoder" >&2; exit 1
+          fi
+
+      - name: Smoke test
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libva2 libva-drm2
+          sh scryer/smoke.sh "$RUNNER_TEMP/work/ffmpeg/ffmpeg" "$RUNNER_TEMP/smoke"
+
+      - name: Package
+        run: |
+          mkdir out
+          cp "$RUNNER_TEMP/work/ffmpeg/ffmpeg" out/ffmpeg
+          cp "$RUNNER_TEMP/work/ffmpeg/scryer-configure.txt" out/
+          (cd out && sha256sum ffmpeg > ffmpeg.sha256)
+          cat out/ffmpeg.sha256
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scryer-ffmpeg-linux-x86_64-glibc2.28
+          path: out/
+          if-no-files-found: error
+
+  container:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch pinned sources
+        run: |
+          sh scryer/fetch.sh --platform linux
+          sh scryer/fetch.sh --platform container
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build the image
+        run: |
+          docker buildx build --load --build-arg "JOBS=$(nproc)" \
+            --build-context "ffsrc=$GITHUB_WORKSPACE" \
+            --build-context "recipe=$GITHUB_WORKSPACE/scryer" \
+            -f scryer/container/Dockerfile -t scryer-ffmpeg:ci scryer/container
+
+      - name: Check the image
+        run: |
+          run() {
+            docker run --rm --network none --read-only --cap-drop ALL \
+              --security-opt no-new-privileges --user 12345:12345 \
+              --tmpfs /tmp scryer-ffmpeg:ci "$@"
+          }
+          run -hide_banner -version
+          encoders=$(run -hide_banner -encoders)
+          echo "$encoders"
+          for e in libsvtav1 libaom-av1 libx265 libopus av1_vaapi hevc_vaapi \
+                   av1_qsv hevc_qsv av1_nvenc hevc_nvenc av1_vulkan hevc_vulkan; do
+            echo "$encoders" | grep -q " $e " || { echo "missing encoder $e" >&2; exit 1; }
+          done
+          if echo "$encoders" | grep -i 264; then
+            echo "the image has an H.264 encoder" >&2; exit 1
+          fi
+          # A software encode as an arbitrary user on a read-only root.
+          run -nostdin -hide_banner -v error \
+            -filter_complex "testsrc2=s=320x180:r=24:d=1,format=yuv420p" \
+            -c:v libsvtav1 -preset 10 -f matroska -y /tmp/out.mkv
+
+      - name: Package
+        run: |
+          mkdir out
+          docker save scryer-ffmpeg:ci | zstd -T0 -10 -o out/scryer-ffmpeg-image.tar.zst
+          (cd out && sha256sum scryer-ffmpeg-image.tar.zst > scryer-ffmpeg-image.tar.zst.sha256)
+          docker image inspect scryer-ffmpeg:ci --format '{{.Id}} {{.Size}}' | tee out/image.txt
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scryer-ffmpeg-container-x86_64
+          path: out/
+          if-no-files-found: error
