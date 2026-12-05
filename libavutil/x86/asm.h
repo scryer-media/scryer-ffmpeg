@@ -71,7 +71,10 @@ typedef int32_t x86_reg;
 typedef int x86_reg;
 #endif
 
-#if ARCH_X86_64 && defined(PIC)
+/* Without direct symbol references (as under LTO) a symbol reaches inline
+ * asm as an "m" operand, which prints as sym(%rip) on x86-64 and cannot take
+ * an index register: pass table addresses in registers, as for PIC. */
+#if ARCH_X86_64 && (defined(PIC) || !HAVE_INLINE_ASM_DIRECT_SYMBOL_REFS)
 #    define BROKEN_RELOCATIONS 1
 #endif
 
