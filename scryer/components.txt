@@ -47,6 +47,7 @@ muxer nut          all - the worker's hardware decode probe writes rawvideo to a
 indev lavfi        all - probe encodes and probe samples read -f lavfi sources
 filter color       all - probe encode source: one second of 512x512 black
 filter testsrc2    all - probe decode sample source
+decoder wrapped_avframe all - the lavfi input hands its frames over as wrapped_avframe packets
 
 # --- Filters: guard FILTERS, plus what ffmpeg inserts or the probes use ------
 
