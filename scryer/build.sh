@@ -18,6 +18,10 @@
 # --without   drops an external library from build.conf's lists, with every
 #             component that needs it.
 # This script fetches and builds no dependency; fetch.sh and deps.sh do.
+#
+# Only the macOS (arm64) build has been run. The Linux and Windows paths are
+# written from ffmpeg's configure and have never been run; the script warns
+# when it takes one.
 
 set -eu
 
@@ -54,7 +58,11 @@ if [ -z "$platform" ]; then
     esac
 fi
 case "$platform" in
-    macos|linux|windows) ;;
+    macos) ;;
+    linux|windows)
+        echo "WARNING: ffmpeg for $platform has never been built with this script;" \
+            "this path is written from configure, not run." >&2
+        ;;
     *) echo "unknown platform: $platform" >&2; exit 2 ;;
 esac
 
@@ -118,6 +126,13 @@ ldflags=$(conf "${upper}_LDFLAGS")
 PKG_CONFIG_LIBDIR="$deps_prefix/lib/pkgconfig"
 PKG_CONFIG_PATH=
 export PKG_CONFIG_LIBDIR PKG_CONFIG_PATH
+# Headers and libraries without a .pc file (zlib on Linux and Windows, the
+# Vulkan and AMF headers) are found through the compiler's search paths, so
+# no local path lands in the configuration line either.
+# Nothing inherited: only the private prefix.
+CPATH="$deps_prefix/include"
+LIBRARY_PATH="$deps_prefix/lib"
+export CPATH LIBRARY_PATH
 
 # Archives carry no member dates, so two builds give the same bytes.
 ZERO_AR_DATE=1
@@ -127,7 +142,7 @@ export ZERO_AR_DATE SOURCE_DATE_EPOCH
 mkdir -p "$build_dir"
 {
     echo "# base $base_tag $base_commit, platform $platform"
-    echo "PKG_CONFIG_LIBDIR=$PKG_CONFIG_LIBDIR \\"
+    echo "PKG_CONFIG_LIBDIR=$PKG_CONFIG_LIBDIR CPATH=$CPATH LIBRARY_PATH=$LIBRARY_PATH \\"
     echo "$src/configure \\"
     for a in "$@"; do echo "    $a \\"; done
     echo "    --extra-cflags=\"$cflags\" \\"

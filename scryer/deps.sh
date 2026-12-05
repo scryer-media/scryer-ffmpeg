@@ -1,15 +1,26 @@
 #!/bin/sh
-# Build the codec libraries ffmpeg links: static, library only (no command
-# line tools, tests, docs or examples), into a private prefix.
+# Build the libraries ffmpeg links: static, library only (no command line
+# tools, tests, docs or examples), into a private prefix.
 #
 #   scryer/deps.sh [--src-dir DIR] [--prefix DIR] [--build-root DIR]
-#                  [--jobs N] [NAME]...
+#                  [--platform macos|linux|windows] [--jobs N] [NAME]...
 #
-# NAME is one of svtav1, aom, x265, opus, dav1d; all of them by default.
+# NAME is one of the libraries below; by default every one the platform
+# needs:
+#
+#   macos    svtav1 aom x265 opus dav1d
+#   linux    the same, plus zlib nvcodec vulkan_headers libdrm libva libvpl
+#   windows  the same, plus zlib nvcodec vulkan_headers amf libvpl
+#
 # Sources come from fetch.sh (default .build/deps/src) and must already be
 # fetched and verified. The prefix defaults to .build/deps/prefix; build.sh
 # reads it with --deps-prefix. Build trees go under --build-root, default
 # .build/deps/build. Each library's wall time is printed.
+#
+# Only the macOS (arm64) build of svtav1, aom, x265 and opus has been run.
+# Every other library and platform below is written from the libraries'
+# own build files and has never been run; the script says so when it gets
+# there.
 
 set -eu
 
@@ -18,6 +29,7 @@ root=$(cd "$here/.." && pwd)
 src_dir="$root/.build/deps/src"
 prefix="$root/.build/deps/prefix"
 build_root="$root/.build/deps/build"
+platform=
 jobs=
 
 while [ $# -gt 0 ]; do
@@ -25,13 +37,29 @@ while [ $# -gt 0 ]; do
         --src-dir) src_dir=$2; shift 2 ;;
         --prefix) prefix=$2; shift 2 ;;
         --build-root) build_root=$2; shift 2 ;;
+        --platform) platform=$2; shift 2 ;;
         --jobs) jobs=$2; shift 2 ;;
         --one) break ;;
         -*) echo "unknown option: $1" >&2; exit 2 ;;
         *) break ;;
     esac
 done
-[ $# -gt 0 ] || set -- svtav1 aom x265 opus dav1d
+if [ -z "$platform" ]; then
+    case "$(uname -s)" in
+        Darwin) platform=macos ;;
+        Linux) platform=linux ;;
+        MINGW*|MSYS*|CYGWIN*) platform=windows ;;
+        *) echo "unknown host; pass --platform" >&2; exit 2 ;;
+    esac
+fi
+if [ $# -eq 0 ]; then
+    case "$platform" in
+        macos) set -- svtav1 aom x265 opus dav1d ;;
+        linux) set -- zlib nvcodec vulkan_headers libdrm libva libvpl svtav1 aom x265 opus dav1d ;;
+        windows) set -- zlib nvcodec vulkan_headers amf libvpl svtav1 aom x265 opus dav1d ;;
+        *) echo "unknown platform: $platform" >&2; exit 2 ;;
+    esac
+fi
 [ -n "$jobs" ] || jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
 
 mkdir -p "$prefix" "$build_root"
@@ -49,15 +77,44 @@ export CFLAGS CXXFLAGS
 ZERO_AR_DATE=1
 SOURCE_DATE_EPOCH=0
 export ZERO_AR_DATE SOURCE_DATE_EPOCH
+# Libraries that build on others (libva on libdrm) find them in the prefix
+# only, never in the system.
+PKG_CONFIG_LIBDIR="$prefix/lib/pkgconfig"
+PKG_CONFIG_PATH=
+export PKG_CONFIG_LIBDIR PKG_CONFIG_PATH
 # Words without spaces only: callers expand this unquoted.
 cmake_common() {
     echo -G Ninja -DCMAKE_BUILD_TYPE=Release \
         "-DCMAKE_INSTALL_PREFIX=$prefix" -DCMAKE_INSTALL_LIBDIR=lib \
         -DBUILD_SHARED_LIBS=OFF
 }
+meson_common() {
+    echo --buildtype=release --default-library=static \
+        "--prefix=$prefix" --libdir=lib
+}
 
 need() {
     command -v "$1" >/dev/null 2>&1 || { echo "$2: needs $1, which is not installed" >&2; return 1; }
+}
+
+# x86 assembly in SVT-AV1, aom and x265 needs nasm; Arm builds do not.
+need_asm() {
+    case "$(uname -m)" in
+        x86_64|amd64|i?86) need nasm "$1" ;;
+    esac
+}
+
+# The paths run so far: the macOS build of these four libraries.
+verified() {
+    [ "$platform" = macos ] || return 1
+    case "$1" in svtav1|aom|x265|opus) return 0 ;; esac
+    return 1
+}
+
+warn_unverified() {
+    verified "$1" && return 0
+    echo "WARNING: $1 on $platform has never been built with this script;" \
+        "this path is written from the library's build files, not run." >&2
 }
 
 src_of() {
@@ -66,8 +123,19 @@ src_of() {
     echo "$d"
 }
 
+# A C++ library's pkg-config file names libstdc++ for a shared link. On
+# Linux the binary carries libstdc++ itself, so the C++ runtime of the build
+# host is never needed where it runs. Windows links everything static
+# already (build.conf), and macOS uses the system libc++.
+static_cxx_pc() {
+    [ "$platform" = linux ] || return 0
+    sed -e 's/-lstdc++/-Wl,-Bstatic -lstdc++ -Wl,-Bdynamic/' \
+        -e 's/ -lgcc_s//g' "$1" > "$1.tmp"
+    mv "$1.tmp" "$1"
+}
+
 build_svtav1() {
-    need cmake svtav1 && need ninja svtav1 || return 1
+    need cmake svtav1 && need ninja svtav1 && need_asm svtav1 || return 1
     s=$(src_of svtav1) || return 1
     b="$build_root/svtav1"
     # shellcheck disable=SC2046
@@ -79,7 +147,7 @@ build_svtav1() {
 }
 
 build_aom() {
-    need cmake aom && need ninja aom || return 1
+    need cmake aom && need ninja aom && need_asm aom || return 1
     s=$(src_of aom) || return 1
     b="$build_root/aom"
     # aom records the source path relative to the build tree in the library
@@ -100,10 +168,12 @@ build_aom() {
 # x265: 12-bit and 10-bit built without their C API, linked into the 8-bit
 # library, then merged into one libx265.a that serves all three depths.
 build_x265() {
-    need cmake x265 && need ninja x265 || return 1
+    need cmake x265 && need ninja x265 && need_asm x265 || return 1
     s=$(src_of x265)/source || return 1
     b="$build_root/x265"
     lib="-DENABLE_SHARED=OFF -DENABLE_CLI=OFF -DENABLE_HDR10_PLUS=OFF -DCMAKE_POLICY_VERSION_MINIMUM=3.5"
+    # No libnuma: it would be one more shared library the binary needs.
+    [ "$platform" != linux ] || lib="$lib -DENABLE_LIBNUMA=OFF"
     # shellcheck disable=SC2046
     cmake -S "$s" -B "$b/12" $(cmake_common) $lib -DHIGH_BIT_DEPTH=ON -DMAIN12=ON -DEXPORT_C_API=OFF
     cmake --build "$b/12" -j "$jobs"
@@ -119,15 +189,19 @@ build_x265() {
         -DLINKED_10BIT=ON -DLINKED_12BIT=ON
     cmake --build "$b/8" -j "$jobs"
     cmake --install "$b/8"
-    case "$(uname -s)" in
-        Darwin)
+    case "$platform" in
+        macos)
             libtool -static -o "$prefix/lib/libx265.a" "$b/8/libx265.a" "$b/8/libx265_main10.a" "$b/8/libx265_main12.a"
             ;;
         *)
+            # GNU ar's MRI script; it keeps members whose names repeat
+            # across the three depths.
             printf 'CREATE %s\nADDLIB %s\nADDLIB %s\nADDLIB %s\nSAVE\nEND\n' \
                 "$prefix/lib/libx265.a" "$b/8/libx265.a" "$b/8/libx265_main10.a" "$b/8/libx265_main12.a" | ar -M
+            ranlib "$prefix/lib/libx265.a"
             ;;
     esac
+    static_cxx_pc "$prefix/lib/pkgconfig/x265.pc"
 }
 
 build_opus() {
@@ -145,19 +219,113 @@ build_opus() {
 }
 
 build_dav1d() {
-    need meson dav1d && need ninja dav1d || return 1
+    need meson dav1d && need ninja dav1d && need_asm dav1d || return 1
     s=$(src_of dav1d) || return 1
     b="$build_root/dav1d"
-    meson setup "$b" "$s" --buildtype=release --default-library=static \
-        "--prefix=$prefix" --libdir=lib \
+    # shellcheck disable=SC2046
+    meson setup "$b" "$s" $(meson_common) \
         -Denable_tools=false -Denable_tests=false -Denable_examples=false -Denable_docs=false \
         "-Dc_args=$CFLAGS_SECTIONS $CFLAGS_PATHS"
     ninja -C "$b" -j "$jobs"
     ninja -C "$b" install
 }
 
+# --- Linux and Windows only ---------------------------------------------------
+
+# zlib: macOS links the system's; elsewhere a static copy.
+build_zlib() {
+    need cmake zlib && need ninja zlib || return 1
+    s=$(src_of zlib) || return 1
+    b="$build_root/zlib"
+    # shellcheck disable=SC2046
+    cmake -S "$s" -B "$b" $(cmake_common) \
+        -DZLIB_BUILD_SHARED=OFF -DZLIB_BUILD_STATIC=ON -DZLIB_BUILD_TESTING=OFF
+    cmake --build "$b" -j "$jobs"
+    cmake --install "$b"
+    # zlib names its static library libzs.a on Windows; ffmpeg links -lz.
+    if [ "$platform" = windows ] && [ -f "$prefix/lib/libzs.a" ]; then
+        cp "$prefix/lib/libzs.a" "$prefix/lib/libz.a"
+    fi
+}
+
+# NVENC, NVDEC and CUDA headers; the driver libraries load at run time.
+build_nvcodec() {
+    need make nvcodec || return 1
+    s=$(src_of nv-codec-headers) || return 1
+    b="$build_root/nvcodec"
+    # Its Makefile writes ffnvcodec.pc next to itself: work on a copy.
+    rm -rf "$b"
+    cp -R "$s" "$b"
+    make -C "$b" "PREFIX=$prefix" install
+}
+
+# Vulkan headers only. ffmpeg loads the Vulkan loader at run time, and finds
+# the headers through CPATH (build.sh).
+build_vulkan_headers() {
+    need cmake vulkan_headers || return 1
+    s=$(src_of vulkan-headers) || return 1
+    b="$build_root/vulkan-headers"
+    # shellcheck disable=SC2046
+    cmake -S "$s" -B "$b" $(cmake_common) -DVULKAN_HEADERS_ENABLE_TESTS=OFF -DVULKAN_HEADERS_ENABLE_MODULE=OFF
+    cmake --install "$b"
+}
+
+# AMF headers, as ffmpeg includes them (<AMF/core/...>); the runtime comes
+# with the AMD driver.
+build_amf() {
+    s=$(src_of amf) || return 1
+    mkdir -p "$prefix/include/AMF"
+    cp -R "$s/amf/public/include/." "$prefix/include/AMF/"
+}
+
+# libdrm, core library only: libva-drm builds on it.
+build_libdrm() {
+    need meson libdrm && need ninja libdrm || return 1
+    s=$(src_of libdrm) || return 1
+    b="$build_root/libdrm"
+    # shellcheck disable=SC2046
+    meson setup "$b" "$s" $(meson_common) \
+        -Dintel=disabled -Dradeon=disabled -Damdgpu=disabled -Dnouveau=disabled \
+        -Dvmwgfx=disabled -Domap=disabled -Dexynos=disabled -Dfreedreno=disabled \
+        -Dtegra=disabled -Dvc4=disabled -Detnaviv=disabled -Dcairo-tests=disabled \
+        -Dman-pages=disabled -Dvalgrind=disabled -Dtests=false -Dudev=false \
+        "-Dc_args=$CFLAGS_SECTIONS $CFLAGS_PATHS"
+    ninja -C "$b" -j "$jobs"
+    ninja -C "$b" install
+}
+
+# libva builds only as a shared library (its meson.build uses
+# shared_library). The binary therefore needs libva.so.2 and libva-drm.so.2
+# where it runs; the VA drivers come with them on any host that has a VA-API
+# GPU stack.
+build_libva() {
+    need meson libva && need ninja libva || return 1
+    s=$(src_of libva) || return 1
+    b="$build_root/libva"
+    meson setup "$b" "$s" --buildtype=release "--prefix=$prefix" --libdir=lib \
+        -Dwith_x11=no -Dwith_glx=no -Dwith_wayland=no -Dwith_win32=no \
+        -Denable_docs=false \
+        "-Dc_args=$CFLAGS_SECTIONS $CFLAGS_PATHS"
+    ninja -C "$b" -j "$jobs"
+    ninja -C "$b" install
+}
+
+# The Quick Sync dispatcher (oneVPL); the GPU runtime loads at run time.
+build_libvpl() {
+    need cmake libvpl && need ninja libvpl || return 1
+    s=$(src_of libvpl) || return 1
+    b="$build_root/libvpl"
+    # shellcheck disable=SC2046
+    cmake -S "$s" -B "$b" $(cmake_common) \
+        -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=OFF -DINSTALL_EXAMPLES=OFF
+    cmake --build "$b" -j "$jobs"
+    cmake --install "$b"
+    static_cxx_pc "$prefix/lib/pkgconfig/vpl.pc"
+}
+
 # One library per process, so set -e stops at its first failing step.
 if [ "$1" = --one ]; then
+    warn_unverified "$2"
     "build_$2"
     exit 0
 fi
@@ -165,11 +333,12 @@ fi
 status=0
 for name in "$@"; do
     case "$name" in
-        svtav1|aom|x265|opus|dav1d) ;;
+        svtav1|aom|x265|opus|dav1d|zlib|nvcodec|vulkan_headers|amf|libdrm|libva|libvpl) ;;
         *) echo "unknown library: $name" >&2; exit 2 ;;
     esac
     start=$(date +%s)
-    if sh "$0" --src-dir "$src_dir" --prefix "$prefix" --build-root "$build_root" --jobs "$jobs" --one "$name"; then
+    if sh "$0" --src-dir "$src_dir" --prefix "$prefix" --build-root "$build_root" \
+            --platform "$platform" --jobs "$jobs" --one "$name"; then
         echo "TIME $name $(( $(date +%s) - start ))s ok"
     else
         echo "TIME $name $(( $(date +%s) - start ))s FAILED"
