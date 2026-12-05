@@ -9,6 +9,10 @@
 # ffmpeg program alone. The stripped binary is DIR/ffmpeg; the configure
 # command line is kept in DIR/scryer-configure.txt.
 #
+# --build-dir defaults to .build/ffmpeg-build, and a default build also
+#             installs its binary at .build/ffmpeg. The folder must be new or
+#             empty: an incremental build can link objects left by an earlier
+#             one, so every build starts from nothing.
 # --platform  defaults to the host's.
 # --deps-prefix  where deps.sh installed the codec libraries, default
 #             .build/deps/prefix. pkg-config looks there and nowhere else, so
@@ -29,7 +33,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 src=$(cd "$here/.." && pwd)
 
 platform=
-build_dir="$src/.build"
+build_dir=
 deps_prefix="$src/.build/deps/prefix"
 externals=
 without=
@@ -139,15 +143,27 @@ ZERO_AR_DATE=1
 SOURCE_DATE_EPOCH=0
 export ZERO_AR_DATE SOURCE_DATE_EPOCH
 
-mkdir -p "$build_dir"
-{
+install=
+if [ -z "$build_dir" ]; then
+    build_dir="$src/.build/ffmpeg-build"
+    install="$src/.build/ffmpeg"
+fi
+
+record=$(
     echo "# base $base_tag $base_commit, platform $platform"
     echo "PKG_CONFIG_LIBDIR=$PKG_CONFIG_LIBDIR CPATH=$CPATH LIBRARY_PATH=$LIBRARY_PATH \\"
     echo "$src/configure \\"
     for a in "$@"; do echo "    $a \\"; done
     echo "    --extra-cflags=\"$cflags\" \\"
     echo "    --extra-ldflags=\"$ldflags\""
-} > "$build_dir/scryer-configure.txt"
+)
+
+if [ -d "$build_dir" ] && [ -n "$(ls -A "$build_dir")" ]; then
+    echo "$build_dir is not empty; remove it or pass a new --build-dir" >&2
+    exit 1
+fi
+mkdir -p "$build_dir"
+printf '%s\n' "$record" > "$build_dir/scryer-configure.txt"
 
 cd "$build_dir"
 "$src/configure" "$@" --extra-cflags="$cflags" --extra-ldflags="$ldflags"
@@ -162,3 +178,8 @@ if [ -z "$jobs" ]; then
 fi
 make -j "$jobs" ffmpeg
 echo "built $build_dir/ffmpeg"
+if [ -n "$install" ]; then
+    cp "$build_dir/ffmpeg" "$install.tmp"
+    mv -f "$install.tmp" "$install"
+    echo "installed $install"
+fi
