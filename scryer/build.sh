@@ -23,9 +23,9 @@
 #             component that needs it.
 # This script fetches and builds no dependency; fetch.sh and deps.sh do.
 #
-# Only the macOS (arm64) build has been run. The Linux and Windows paths are
-# written from ffmpeg's configure and have never been run; the script warns
-# when it takes one.
+# The macOS (arm64) and Linux (x86_64) builds have been run. The Windows path
+# is written from ffmpeg's configure and has never been run; the script warns
+# when it takes it.
 
 set -eu
 
@@ -62,8 +62,8 @@ if [ -z "$platform" ]; then
     esac
 fi
 case "$platform" in
-    macos) ;;
-    linux|windows)
+    macos|linux) ;;
+    windows)
         echo "WARNING: ffmpeg for $platform has never been built with this script;" \
             "this path is written from configure, not run." >&2
         ;;

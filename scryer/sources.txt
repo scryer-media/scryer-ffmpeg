@@ -21,5 +21,9 @@ nv-codec-headers https://github.com/FFmpeg/nv-codec-headers.git n12.2.72.0 c6927
 libva https://github.com/intel/libva.git 2.24.1 710eb465c6277ee2cac3e6948767b01eebe7e77a linux VA-API, and the device QSV derives on Linux
 libdrm https://gitlab.freedesktop.org/mesa/drm.git libdrm-2.4.134 e984d448b8b17aab853369e6c203e53719f46de1 linux DRM render nodes under VA-API
 libvpl https://github.com/intel/libvpl.git v2.17.0 d77f9195cf495b937631607333288fd917ae8939 linux,windows Quick Sync dispatcher; the GPU runtime loads at run time
-vulkan-headers https://github.com/KhronosGroup/Vulkan-Headers.git v1.4.370 ca4ece43971296ea761ab4d80425b2bdc142db71 linux,windows Vulkan video headers; ffmpeg loads the Vulkan loader at run time
+vulkan-headers https://github.com/KhronosGroup/Vulkan-Headers.git v1.4.369 d277a0a3cda9c682708c93279f0c72cd6b0ae3f3 linux,windows Vulkan video headers; ffmpeg loads the Vulkan loader at run time. Not v1.4.370 or later: they drop VK_KHR_portability_subset, which ffmpeg 9.1 names
 amf https://github.com/GPUOpen-LibrariesAndSDKs/AMF.git v1.5.3 57ee0cfb0e1a08d9041f77435653794c1b012be0 windows AMF headers; the runtime comes with the AMD driver
+
+# --- Build tools, run from the checkout and never installed ------------------
+
+meson https://github.com/mesonbuild/meson.git 1.12.1 70598bb7825f0f804fb31ec2795de5e79e7692a0 all build tool for dav1d, libdrm and libva; run as python3 meson.py, not linked into anything

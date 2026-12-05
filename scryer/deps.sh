@@ -17,10 +17,12 @@
 # reads it with --deps-prefix. Build trees go under --build-root, default
 # .build/deps/build. Each library's wall time is printed.
 #
-# Only the macOS (arm64) build of svtav1, aom, x265 and opus has been run.
-# Every other library and platform below is written from the libraries'
-# own build files and has never been run; the script says so when it gets
-# there.
+# dav1d, libdrm and libva build with meson, run from its pinned checkout
+# (sources.txt) with the host's python3; it is never installed.
+#
+# The macOS (arm64) and Linux (x86_64) builds have been run. The Windows
+# build, and amf, are written from the libraries' own build files and have
+# never been run; the script says so when it gets there.
 
 set -eu
 
@@ -88,6 +90,16 @@ cmake_common() {
         "-DCMAKE_INSTALL_PREFIX=$prefix" -DCMAKE_INSTALL_LIBDIR=lib \
         -DBUILD_SHARED_LIBS=OFF
 }
+# meson runs from its pinned checkout (sources.txt) with the host's python3;
+# it is never installed.
+meson() {
+    python3 "$src_dir/meson/meson.py" "$@"
+}
+# need_meson LIB: python3, ninja and the fetched meson checkout.
+need_meson() {
+    need python3 "$1" && need ninja "$1" || return 1
+    [ -f "$src_dir/meson/meson.py" ] || { echo "$1: no meson at $src_dir/meson; run fetch.sh" >&2; return 1; }
+}
 meson_common() {
     echo --buildtype=release --default-library=static \
         "--prefix=$prefix" --libdir=lib
@@ -104,10 +116,9 @@ need_asm() {
     esac
 }
 
-# The paths run so far: the macOS build of these four libraries.
+# The paths run so far: every macOS and Linux library.
 verified() {
-    [ "$platform" = macos ] || return 1
-    case "$1" in svtav1|aom|x265|opus) return 0 ;; esac
+    case "$platform" in macos|linux) return 0 ;; esac
     return 1
 }
 
@@ -219,7 +230,7 @@ build_opus() {
 }
 
 build_dav1d() {
-    need meson dav1d && need ninja dav1d && need_asm dav1d || return 1
+    need_meson dav1d && need_asm dav1d || return 1
     s=$(src_of dav1d) || return 1
     b="$build_root/dav1d"
     # shellcheck disable=SC2046
@@ -280,7 +291,7 @@ build_amf() {
 
 # libdrm, core library only: libva-drm builds on it.
 build_libdrm() {
-    need meson libdrm && need ninja libdrm || return 1
+    need_meson libdrm || return 1
     s=$(src_of libdrm) || return 1
     b="$build_root/libdrm"
     # shellcheck disable=SC2046
@@ -299,7 +310,7 @@ build_libdrm() {
 # where it runs; the VA drivers come with them on any host that has a VA-API
 # GPU stack.
 build_libva() {
-    need meson libva && need ninja libva || return 1
+    need_meson libva || return 1
     s=$(src_of libva) || return 1
     b="$build_root/libva"
     meson setup "$b" "$s" --buildtype=release "--prefix=$prefix" --libdir=lib \
@@ -320,6 +331,10 @@ build_libvpl() {
         -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=OFF -DINSTALL_EXAMPLES=OFF
     cmake --build "$b" -j "$jobs"
     cmake --install "$b"
+    # libvpl is C++, but its vpl.pc names the C++ runtime only for a shared
+    # build (CXX_LIB); a static link needs it too.
+    sed 's/^Libs.private:.*/& -lstdc++/' "$prefix/lib/pkgconfig/vpl.pc" > "$prefix/lib/pkgconfig/vpl.pc.tmp"
+    mv "$prefix/lib/pkgconfig/vpl.pc.tmp" "$prefix/lib/pkgconfig/vpl.pc"
     static_cxx_pc "$prefix/lib/pkgconfig/vpl.pc"
 }
 
