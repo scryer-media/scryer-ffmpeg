@@ -120,6 +120,9 @@ set -- \
     $components \
     --pkg-config-flags=--static \
     "--extra-version=$(conf EXTRA_VERSION)"
+# Link-time optimisation, in the mode deps.sh compiled the libraries with.
+lto=$(conf "${upper}_LTO")
+[ -z "$lto" ] || set -- "$@" "--enable-lto=$lto"
 # Include and library paths come from the libraries' .pc files, so no local
 # path lands in the configuration line the binary prints.
 cflags=$(conf "${upper}_CFLAGS")

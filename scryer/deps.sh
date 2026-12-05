@@ -95,9 +95,14 @@ native_path() {
     if [ "$platform" = windows ]; then cygpath -m "$1"; else echo "$1"; fi
 }
 CFLAGS_PATHS="-ffile-prefix-map=$(native_path "$src_dir")/= -ffile-prefix-map=$(native_path "$build_root")/="
+# Link-time optimisation, when build.conf sets it for the platform: the
+# libraries are compiled to bitcode and optimised with ffmpeg at its link.
+lto=$(sed -n "s/^$(echo "$platform" | tr '[:lower:]' '[:upper:]')_LTO=//p" "$here/build.conf" | head -n 1)
+CFLAGS_LTO=
+[ -z "$lto" ] || CFLAGS_LTO="-flto=$lto"
 # CMake takes these from the environment on a first configure.
-CFLAGS="$CFLAGS_SECTIONS $CFLAGS_PATHS"
-CXXFLAGS="$CFLAGS_SECTIONS $CFLAGS_PATHS"
+CFLAGS="$CFLAGS_SECTIONS $CFLAGS_PATHS $CFLAGS_LTO"
+CXXFLAGS="$CFLAGS_SECTIONS $CFLAGS_PATHS $CFLAGS_LTO"
 export CFLAGS CXXFLAGS
 # Archives carry no member dates, so two builds give the same bytes.
 ZERO_AR_DATE=1
@@ -277,7 +282,7 @@ build_dav1d() {
     # shellcheck disable=SC2046
     meson setup "$b" "$s" $(meson_common) \
         -Denable_tools=false -Denable_tests=false -Denable_examples=false -Denable_docs=false \
-        "-Dc_args=$CFLAGS_SECTIONS $CFLAGS_PATHS"
+        "-Dc_args=$CFLAGS_SECTIONS $CFLAGS_PATHS $CFLAGS_LTO"
     ninja -C "$b" -j "$jobs"
     ninja -C "$b" install
 }
