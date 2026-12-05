@@ -81,7 +81,7 @@ upper=$(echo "$platform" | tr '[:lower:]' '[:upper:]')
 
 base_tag=$(conf BASE_TAG)
 base_commit=$(conf BASE_COMMIT)
-if [ -d "$src/.git" ] && command -v git >/dev/null 2>&1; then
+if [ -e "$src/.git" ] && command -v git >/dev/null 2>&1; then
     if ! git -C "$src" merge-base --is-ancestor "$base_commit" HEAD 2>/dev/null; then
         echo "this tree does not descend from $base_tag ($base_commit)" >&2
         exit 1
