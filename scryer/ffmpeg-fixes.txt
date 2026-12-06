@@ -1,0 +1,121 @@
+# Items to fix in FFmpeg itself, found while building Scryer's transcoding.
+#
+# A running ledger. Each entry is a behaviour of FFmpeg (or of a library it
+# wraps) that Scryer currently works around or cannot use. Add an entry when
+# one is found; remove it when a patch on this branch fixes it.
+#
+# Entry format:
+#   [area] short title
+#     seen:       what happens, and how it was observed
+#     workaround: what Scryer does today (or "none")
+#     fix:        what a change in FFmpeg would be
+#
+# "measured" means it was reproduced with this fork's build; "read" means it
+# comes from reading the source and has not been reproduced.
+
+# --- Demuxers -----------------------------------------------------------------
+
+[matroskadec] streams carry no id
+  seen:       the Matroska demuxer leaves AVStream.id unset, so `-map 0:i:<id>`
+              cannot select a track by its TrackNumber. (measured)
+  workaround: Matroska sources are addressed by position. The position is
+              derived from the file's track list: a TrackEntry becomes a stream
+              only when its TrackType is 1, 2, 17 or 33, it has a CodecID, and
+              the CodecID's first letter fits the type. Attachments follow the
+              tracks.
+  fix:        set AVStream.id from TrackNumber (or TrackUID).
+
+[matroskadec] a piece with a subtitle track that holds no packets cannot be reopened
+  seen:       a Matroska file written with a subtitle track and zero packets
+              on it fails when FFmpeg opens it again as an input. (measured)
+  workaround: none yet; such a piece must not be produced.
+  fix:        accept a track with no blocks.
+
+[avidec] decoded times run one frame later than index times with B-frames
+  seen:       on an AVI with B-frames, the times FFmpeg reports after decoding
+              are one frame later than the times in the index. A cut or restart
+              planned on index times duplicates a frame. (measured)
+  workaround: cuts and restarts are planned on decoded times.
+  fix:        apply the reorder delay when the demuxer assigns times, or expose
+              it so a caller can.
+
+# --- Muxers -------------------------------------------------------------------
+
+[matroskaenc] MP4 cover art copied as a stream becomes a one-frame video track
+  seen:       a cover picture in MOV/MP4 is exposed as an attached-picture
+              video stream; copied into Matroska it is written as a one-frame
+              MJPEG video track, not as an attachment. (measured)
+  workaround: none; the cover is not carried.
+  fix:        write an attached-picture stream as a Matroska attachment.
+
+[fftools] -attach needs the whole attachment as a file
+  seen:       `-attach` reads a complete file from disk; there is no way to
+              hand an attachment over from an input stream or a pipe. (measured)
+  workaround: none.
+  fix:        allow an attachment to be mapped from an input.
+
+[matroskaenc] chapters cannot ride on an output with no tracks
+  seen:       a side piece that would carry only chapters or only attachments
+              has no track, and such a file is not usable as an input to the
+              later join. (measured)
+  workaround: none; chapters are lost when the source has video only.
+  fix:        allow a chapter-only or attachment-only Matroska file to be
+              written and read back.
+
+# --- Subtitles and captions ---------------------------------------------------
+
+[ttml] there is no TTML decoder
+  seen:       FFmpeg has a TTML encoder only. A TTML track (stpp in MP4) cannot
+              be converted to SubRip. (read)
+  workaround: the track is refused with a coded reason.
+  fix:        a TTML decoder.
+
+[ccaption_dec] real_time=1 gives unusable cue times
+  seen:       with `real_time=1` the CEA-608 decoder's cue times are not usable
+              for a file conversion; the default mode gives correct times.
+              (measured)
+  workaround: the default mode is used.
+  fix:        none needed for Scryer; listed so the option is not reached for.
+
+[captions] captions embedded in the video stream are lost on re-encode
+  seen:       CEA-608/708 captions carried as side data in H.264/HEVC/MPEG-2
+              video are not written by the encoders Scryer uses, and are not
+              extracted to a subtitle track. (read)
+  workaround: none; the loss is reported as a fact about the job.
+  fix:        pass A53 caption side data through the encoder wrappers, or
+              extract it to a track.
+
+# --- Encoders and HDR ---------------------------------------------------------
+
+[hwenc] hardware encoders drop mastering display and content light metadata
+  seen:       hardware encoder wrappers do not all write the mastering display
+              and content light level from frame side data. (read; only
+              VideoToolbox has been run)
+  workaround: none.
+  fix:        write both from side data in each hardware encoder wrapper.
+
+[hdr10plus] dynamic metadata is not carried through a re-encode
+  seen:       HDR10+ (ST 2094-40) metadata on the source is not written by the
+              encoders Scryer uses. (read)
+  workaround: none; the loss is reported as a fact about the job.
+  fix:        carry the per-frame side data into each encoder that can write it.
+
+[libx265] odd width or height fails in 4:2:0
+  seen:       x265 refuses a 4:2:0 picture with an odd width or height.
+              SVT-AV1 and VideoToolbox accept it. (measured)
+  workaround: x265 is not chosen for such a source.
+  fix:        pad or crop to even dimensions in the wrapper, as other encoders
+              do.
+
+# --- Build components (this fork, not upstream) -------------------------------
+
+[build] no teletext decoder
+  seen:       DVB teletext needs libzvbi, which this build does not include.
+  workaround: the track is refused with a coded reason.
+  fix:        add libzvbi to the dependency set and enable libzvbi_teletextdec.
+
+[build] no PNG decoder
+  seen:       a PNG cover picture cannot be read because the png decoder is
+              not enabled.
+  workaround: none.
+  fix:        enable the png decoder if covers are to be converted or checked.
