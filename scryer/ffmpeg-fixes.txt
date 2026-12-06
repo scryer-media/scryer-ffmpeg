@@ -107,6 +107,25 @@
   fix:        pad or crop to even dimensions in the wrapper, as other encoders
               do.
 
+[libopus] the default mapping family misplaces five and seven channels
+  seen:       with the wrapper's default (mapping_family -1), a five-channel or
+              seven-channel encode decodes with channels in the wrong places.
+              (measured, by a per-channel tone test)
+  workaround: every Opus encode above two channels passes mapping_family 1,
+              which reorders into Vorbis order itself.
+  fix:        make the default family reorder these counts correctly, or
+              refuse them.
+
+[libopus] ffmpeg's default layout for three and four channels is refused
+  seen:       `-ac 3` or `-ac 4` gives ffmpeg's default layout for the count,
+              which the wrapper refuses; it takes only the Vorbis layout. Side
+              variants (5.0(side), 5.1(side)) are refused the same way.
+              (measured)
+  workaround: an aformat filter sets the count's Vorbis layout before the
+              encoder.
+  fix:        remap any layout with the right channel count onto the Vorbis
+              layout in the wrapper.
+
 # --- Build components (this fork, not upstream) -------------------------------
 
 [build] no teletext decoder
