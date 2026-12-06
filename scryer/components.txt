@@ -120,6 +120,11 @@ decoder pcm_u8     all - PCM 8-bit (AVI)
 decoder pcm_bluray all - Blu-ray LPCM in M2TS
 decoder pcm_dvd    all - DVD LPCM in VOB
 
+# --- Subtitle decoders: text tracks Matroska cannot hold, converted to SubRip -
+
+decoder movtext    all - MP4 timed text (tx3g), which the Matroska muxer refuses
+decoder ccaption   all - CEA-608 caption tracks in MOV and MP4 (c608), which the Matroska muxer refuses
+
 # --- Parsers: timestamps and frame boundaries for TS, PS, AVI and copied streams
 
 parser h264        all - H.264 in TS, PS and AVI
@@ -166,6 +171,11 @@ encoder hevc_amf           windows amf AMF HEVC
 # --- Audio encoders -----------------------------------------------------------
 
 encoder libopus            all libopus the Opus track (probe SOFTWARE_AUDIO; the composer's -c libopus)
+
+# --- Subtitle encoders --------------------------------------------------------
+
+encoder subrip             all - a converted text track is written as SubRip (-c subrip)
+encoder srt                all - the same encoder under its other name (-c srt)
 
 # --- Hardware decode: guard HWACCELS, for the codecs sources hold -------------
 
