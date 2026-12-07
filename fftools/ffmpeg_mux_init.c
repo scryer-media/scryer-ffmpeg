@@ -1246,10 +1246,36 @@ static int ost_add(Muxer *mux, const OptionsContext *o, enum AVMediaType type,
     const char *bsfs = NULL, *time_base = NULL, *codec_tag = NULL, *manual_disp = NULL;
     char  *next;
     double qscale = -1;
+    static const struct { enum AVCodecID id; const char *mime, *name; } covers[] = {
+        { AV_CODEC_ID_PNG,   "image/png",  "cover.png"  },
+        { AV_CODEC_ID_MJPEG, "image/jpeg", "cover.jpg"  },
+        { AV_CODEC_ID_GIF,   "image/gif",  "cover.gif"  },
+        { AV_CODEC_ID_TIFF,  "image/tiff", "cover.tiff" },
+    };
+    const InputStream *pic = NULL;
+    int cover = 0;
 
     st = avformat_new_stream(oc, NULL);
     if (!st)
         return AVERROR(ENOMEM);
+
+    /* A copied attached picture becomes a Matroska attachment, written in
+     * the header, instead of a one-frame video track. */
+    if (ist && type == AVMEDIA_TYPE_VIDEO && !strcmp(oc->oformat->name, "matroska") &&
+        (ist->st->disposition & AV_DISPOSITION_ATTACHED_PIC) &&
+        ist->st->attached_pic.size > 0) {
+        const char *codec_name = NULL;
+
+        while (cover < FF_ARRAY_ELEMS(covers) && covers[cover].id != ist->st->codecpar->codec_id)
+            cover++;
+        st->codecpar->codec_type = type;
+        opt_match_per_stream_str(mux, &o->codec_names, oc, st, &codec_name);
+        if (cover < FF_ARRAY_ELEMS(covers) && codec_name && !strcmp(codec_name, "copy")) {
+            pic  = ist;
+            ist  = NULL;
+            type = AVMEDIA_TYPE_ATTACHMENT;
+        }
+    }
 
     ms  = mux_stream_alloc(mux, type);
     if (!ms)
@@ -1650,6 +1676,29 @@ static int ost_add(Muxer *mux, const OptionsContext *o, enum AVMediaType type,
     if (ost->ist && ost->ist->st->duration > 0) {
         ms->stream_duration    = ist->st->duration;
         ms->stream_duration_tb = ist->st->time_base;
+    }
+
+    if (pic) {
+        const AVDictionaryEntry *e;
+
+        ms->par_in->extradata = av_mallocz(pic->st->attached_pic.size + AV_INPUT_BUFFER_PADDING_SIZE);
+        if (!ms->par_in->extradata) {
+            ret = AVERROR(ENOMEM);
+            goto fail;
+        }
+        memcpy(ms->par_in->extradata, pic->st->attached_pic.data, pic->st->attached_pic.size);
+        ms->par_in->extradata_size = pic->st->attached_pic.size;
+
+        e = av_dict_get(pic->st->metadata, "filename", NULL, 0);
+        av_dict_set(&st->metadata, "filename", e ? e->value : covers[cover].name, AV_DICT_DONT_OVERWRITE);
+        // names the stream in the mapping printout, as -attach does
+        ost->attachment_filename = av_strdup(e ? e->value : covers[cover].name);
+        if (!ost->attachment_filename) {
+            ret = AVERROR(ENOMEM);
+            goto fail;
+        }
+        e = av_dict_get(pic->st->metadata, "mimetype", NULL, 0);
+        av_dict_set(&st->metadata, "mimetype", e ? e->value : covers[cover].mime, AV_DICT_DONT_OVERWRITE);
     }
 
     if (post)
