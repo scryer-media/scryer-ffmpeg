@@ -58,7 +58,8 @@
   seen:       a side piece that would carry only chapters or only attachments
               has no track, and such a file is not usable as an input to the
               later join. (measured)
-  workaround: none; chapters are lost when the source has video only.
+  workaround: the chapters go to the join as an FFmetadata file
+              (`-f ffmetadata -i <file> -map_chapters <n>`). (measured)
   fix:        allow a chapter-only or attachment-only Matroska file to be
               written and read back.
 
@@ -79,31 +80,46 @@
 
 [captions] captions embedded in the video stream are lost on re-encode
   seen:       CEA-608/708 captions carried as side data in H.264/HEVC/MPEG-2
-              video are not written by the encoders Scryer uses, and are not
-              extracted to a subtitle track. (read)
-  workaround: none; the loss is reported as a fact about the job.
-  fix:        pass A53 caption side data through the encoder wrappers, or
-              extract it to a track.
+              video are not written by the encoders Scryer uses. (read)
+  workaround: the captions can be extracted to a SubRip track through the
+              lavfi input device: `-f lavfi -i 'movie=<input>[out+subcc]'`,
+              then `-map 0:1 -c:s subrip`. (measured)
+  fix:        pass A53 caption side data through the encoder wrappers.
 
 # --- Encoders and HDR ---------------------------------------------------------
 
+[fftools] -color_primaries and -color_trc output options have no effect
+  seen:       ffmpeg_enc.c copies the primaries and transfer characteristics
+              from the decoded frame; only the colorspace and range pass
+              through the filter graph, and the setparams filter is not in
+              this build. (read)
+  workaround: none needed while a real source's values are carried through;
+              an override is not possible.
+  fix:        honour the options, or add `filter setparams`.
+
 [hwenc] hardware encoders drop mastering display and content light metadata
   seen:       hardware encoder wrappers do not all write the mastering display
-              and content light level from frame side data. (read; only
-              VideoToolbox has been run)
+              and content light level from frame side data. libx265 and
+              libsvtav1 carry both; libaom carries them in the Matroska track
+              only; hevc_videotoolbox writes them to the Matroska track but
+              not the bitstream. (measured) NVENC's own path writes them with
+              the pinned headers. (read, not run)
   workaround: none.
   fix:        write both from side data in each hardware encoder wrapper.
 
-[hdr10plus] dynamic metadata is not carried through a re-encode
-  seen:       HDR10+ (ST 2094-40) metadata on the source is not written by the
-              encoders Scryer uses. (read)
+[hdr10plus] dynamic metadata is not carried through a hardware re-encode
+  seen:       HDR10+ (ST 2094-40) metadata on the source is written by
+              libx265, libsvtav1 and libaom, frame by frame (measured), but
+              not by the hardware encoder wrappers. (read)
   workaround: none; the loss is reported as a fact about the job.
-  fix:        carry the per-frame side data into each encoder that can write it.
+  fix:        carry the per-frame side data into each hardware encoder that
+              can write it.
 
 [libx265] odd width or height fails in 4:2:0
   seen:       x265 refuses a 4:2:0 picture with an odd width or height.
               SVT-AV1 and VideoToolbox accept it. (measured)
-  workaround: x265 is not chosen for such a source.
+  workaround: the pad filter makes the picture even before the encoder
+              (`pad=ceil(iw/2)*2:ceil(ih/2)*2`). (measured)
   fix:        pad or crop to even dimensions in the wrapper, as other encoders
               do.
 
@@ -131,9 +147,3 @@
   seen:       DVB teletext needs libzvbi, which this build does not include.
   workaround: the track is refused with a coded reason.
   fix:        add libzvbi to the dependency set and enable libzvbi_teletextdec.
-
-[build] no PNG decoder
-  seen:       a PNG cover picture cannot be read because the png decoder is
-              not enabled.
-  workaround: none.
-  fix:        enable the png decoder if covers are to be converted or checked.
