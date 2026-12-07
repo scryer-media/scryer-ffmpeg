@@ -35,6 +35,7 @@ demuxer asf        all - source format asf (WMV, ASF)
 demuxer ogg        all - source format ogg (Ogg, OGM)
 demuxer mxf        all - source format mxf
 demuxer mpegps     all - source format mpeg (MPEG program stream, VOB)
+demuxer ffmetadata all - chapters handed to the join as a file (-f ffmetadata -i <file> -map_chapters)
 
 # --- Muxers: guard OUTPUT_FORMATS, and the probe decode output ---------------
 
