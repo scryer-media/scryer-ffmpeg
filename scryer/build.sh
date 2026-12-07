@@ -26,11 +26,13 @@
 #             at DIR. The standalone builds pass none.
 # This script fetches and builds no dependency; fetch.sh and deps.sh do.
 #
-# Runs on macOS (arm64), Linux (x86_64) and Windows (x86_64). On Windows it
-# runs in MSYS2's bash with the UCRT64 tools (make, nasm, pkgconf), the MSVC
-# x64 environment imported (vcvars64: INCLUDE, LIB, and rc.exe on PATH) and
-# clang, lld-link, llvm-ar, llvm-nm and llvm-strip from the LLVM release
-# build.conf's WINDOWS_LLVM names first on PATH.
+# Runs on macOS (arm64), Linux (x86_64 and aarch64) and Windows (x86_64).
+# build.conf's <PLATFORM>_<ARCH>_WITHOUT drops externals on the machine's
+# architecture (uname -m) as --without does. On Windows it runs in MSYS2's
+# bash with the UCRT64 tools (make, nasm, pkgconf), the MSVC x64 environment
+# imported (vcvars64: INCLUDE, LIB, and rc.exe on PATH) and clang, lld-link,
+# llvm-ar, llvm-nm and llvm-strip from the LLVM release build.conf's
+# WINDOWS_LLVM names first on PATH.
 
 set -eu
 
@@ -78,6 +80,9 @@ conf() {
     sed -n "s/^$1=//p" "$here/build.conf" | head -n 1
 }
 upper=$(echo "$platform" | tr '[:lower:]' '[:upper:]')
+# The externals build.conf leaves out on this machine's architecture.
+arch=$(uname -m | tr '[:lower:]' '[:upper:]')
+without="$without $(conf "${upper}_${arch}_WITHOUT")"
 
 base_tag=$(conf BASE_TAG)
 base_commit=$(conf BASE_COMMIT)
