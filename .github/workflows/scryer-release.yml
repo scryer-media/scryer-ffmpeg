@@ -45,7 +45,7 @@ jobs:
       id-token: write
     env:
       TAG: ${{ github.ref_name }}
-      TARGETS: linux-x86_64 macos-aarch64 windows-x86_64
+      TARGETS: linux-x86_64 linux-aarch64 macos-aarch64 windows-x86_64
       SIGNER: https://github.com/${{ github.repository }}/.github/workflows/scryer-release.yml@${{ github.ref }}
       ISSUER: https://token.actions.githubusercontent.com
     steps:
