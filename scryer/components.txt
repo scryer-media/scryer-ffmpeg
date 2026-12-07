@@ -88,6 +88,7 @@ decoder prores     all - ProRes sources in MOV
 decoder dnxhd      all - DNxHD and DNxHR sources in MOV and MXF
 decoder ffv1       all - FFV1 archival sources in Matroska
 decoder rawvideo   all - uncompressed video in AVI, MOV and MXF
+decoder png        all - PNG cover pictures (attached pictures in MP4, MOV and Matroska)
 
 # --- Audio decoders: the track converted to Opus -----------------------------
 
