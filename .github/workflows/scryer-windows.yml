@@ -79,8 +79,10 @@ jobs:
             "https://github.com/llvm/llvm-project/releases/download/llvmorg-$version/$name.tar.zst"
           echo "$(conf WINDOWS_LLVM_SHA256) *$temp/llvm.tar.zst" | sha256sum -c -
           mkdir "$temp/llvm"
-          tar --zstd -xf "$temp/llvm.tar.zst" -C "$temp/llvm" --strip-components=1 \
-            "$name/bin" "$name/lib/clang"
+          # The archive is compressed with a window larger than zstd's
+          # default decoding limit.
+          zstd -dc --long=31 "$temp/llvm.tar.zst" \
+            | tar -xf - -C "$temp/llvm" --strip-components=1 "$name/bin" "$name/lib/clang"
           rm "$temp/llvm.tar.zst"
           # The pinned LLVM first, then the MSYS2 tools, then MSVC's (rc.exe).
           echo "SCRYER_PATH=$temp/llvm/bin:$PATH:$(cygpath -u -p "$MSVC_PATH")" >> "$GITHUB_ENV"
