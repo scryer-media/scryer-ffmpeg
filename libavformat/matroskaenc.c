@@ -3315,6 +3315,17 @@ static int mkv_write_trailer(AVFormatContext *s)
                                     MATROSKA_ID_CLUSTER, 0, 0, 0);
         if (ret < 0)
             return ret;
+    } else if (!mkv->cluster_bc) {
+        /* No packet was written. Write an empty Cluster, so that a reader
+         * finds the end of the header and the file can be opened again. */
+        ret = start_ebml_master_crc32(&mkv->cluster_bc, mkv);
+        if (ret < 0)
+            return ret;
+        put_ebml_uint(mkv->cluster_bc, MATROSKA_ID_CLUSTERTIMECODE, 0);
+        ret = end_ebml_master_crc32(pb, &mkv->cluster_bc, mkv,
+                                    MATROSKA_ID_CLUSTER, 0, 0, 0);
+        if (ret < 0)
+            return ret;
     }
 
     ret = mkv_write_chapters(s);
