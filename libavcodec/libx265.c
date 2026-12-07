@@ -29,6 +29,7 @@
 
 #include "libavutil/avassert.h"
 #include "libavutil/buffer.h"
+#include "libavutil/hdr_dynamic_metadata.h"
 #include "libavutil/internal.h"
 #include "libavutil/mastering_display_metadata.h"
 #include "libavutil/mem.h"
@@ -39,6 +40,8 @@
 #include "dovi_rpu.h"
 #include "encode.h"
 #include "atsc_a53.h"
+#include "bytestream.h"
+#include "itut35.h"
 #include "sei.h"
 
 #if defined(X265_ENABLE_ALPHA) && MAX_LAYERS > 2
@@ -718,6 +721,60 @@ static void free_picture(libx265Context *ctx, x265_picture *pic)
     sei->numPayloads = 0;
 }
 
+// HDR10+ as a user data registered ITU-T T.35 SEI message: country code,
+// provider code, provider oriented code and application identifier, then the
+// ST 2094-40 payload.
+static int add_hdr_plus(libx265Context *ctx, x265_sei *sei,
+                        const AVDynamicHDRPlus *hdr_plus)
+{
+    x265_sei_payload *sei_payload;
+    uint8_t *buf, *payload;
+    size_t payload_size;
+    void *tmp;
+    int ret;
+
+    ret = av_dynamic_hdr_plus_to_t35(hdr_plus, NULL, &payload_size);
+    if (ret < 0) {
+        av_log(ctx, AV_LOG_ERROR, "Error finding the size of HDR10+\n");
+        return ret;
+    }
+    if (payload_size > INT_MAX - 6)
+        return AVERROR(ERANGE);
+
+    buf = av_malloc(payload_size + 6);
+    if (!buf)
+        return AVERROR(ENOMEM);
+
+    payload = buf;
+    bytestream_put_byte(&payload, ITU_T_T35_COUNTRY_CODE_US);
+    bytestream_put_be16(&payload, ITU_T_T35_PROVIDER_CODE_SAMSUNG);
+    bytestream_put_be16(&payload, 0x0001); // provider_oriented_code
+    bytestream_put_byte(&payload, 0x04);   // application_identifier
+
+    ret = av_dynamic_hdr_plus_to_t35(hdr_plus, &payload, &payload_size);
+    if (ret < 0) {
+        av_free(buf);
+        av_log(ctx, AV_LOG_ERROR, "Error encoding HDR10+ from side data\n");
+        return ret;
+    }
+
+    tmp = av_fast_realloc(ctx->sei_data, &ctx->sei_data_size,
+                          (sei->numPayloads + 1) * sizeof(*sei_payload));
+    if (!tmp) {
+        av_free(buf);
+        return AVERROR(ENOMEM);
+    }
+    ctx->sei_data = tmp;
+    sei->payloads = ctx->sei_data;
+    sei_payload = &sei->payloads[sei->numPayloads];
+    sei_payload->payload = buf;
+    sei_payload->payloadSize = payload_size + 6;
+    sei_payload->payloadType = (SEIPayloadType)SEI_TYPE_USER_DATA_REGISTERED_ITU_T_T35;
+    sei->numPayloads++;
+
+    return 0;
+}
+
 static int libx265_encode_frame(AVCodecContext *avctx, AVPacket *pkt,
                                 const AVFrame *pic, int *got_packet)
 {
@@ -810,6 +867,15 @@ static int libx265_encode_frame(AVCodecContext *avctx, AVPacket *pkt,
                 sei_payload->payloadSize = sei_size;
                 sei_payload->payloadType = (SEIPayloadType)SEI_TYPE_USER_DATA_REGISTERED_ITU_T_T35;
                 sei->numPayloads++;
+            }
+        }
+
+        sd = av_frame_get_side_data(pic, AV_FRAME_DATA_DYNAMIC_HDR_PLUS);
+        if (sd) {
+            ret = add_hdr_plus(ctx, sei, (const AVDynamicHDRPlus *)sd->data);
+            if (ret < 0) {
+                free_picture(ctx, &x265pic);
+                return ret;
             }
         }
 
