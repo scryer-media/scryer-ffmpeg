@@ -20,6 +20,10 @@
 # builds themselves run without network access. The toolchain-gcc key covers
 # the Rust release and mold's git sources through their sources.txt lines;
 # mold's crates.io crates are pinned by mold's Cargo.lock at its commit.
+#
+# The standalone job also stages the binary's release files
+# (scryer/release/stage.sh). scryer-release.yml calls this workflow for a
+# version tag and packages what it staged.
 
 name: scryer linux
 
@@ -29,6 +33,7 @@ on:
   pull_request:
     branches: ["scryer/**"]
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -213,6 +218,19 @@ jobs:
         with:
           name: scryer-ffmpeg-linux-x86_64-glibc2.28
           path: out/
+          if-no-files-found: error
+
+      - name: Stage the release files
+        run: |
+          sh scryer/release/stage.sh --target linux-x86_64 \
+            --binary "$RUNNER_TEMP/work/ffmpeg/ffmpeg" \
+            --configure "$RUNNER_TEMP/work/ffmpeg/scryer-configure.txt" \
+            --out "$RUNNER_TEMP/staged"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scryer-ffmpeg-staged-linux-x86_64
+          path: ${{ runner.temp }}/staged/
           if-no-files-found: error
 
   container:
