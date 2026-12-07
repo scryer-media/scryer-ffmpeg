@@ -41,6 +41,7 @@
 #include "encode.h"
 #include "h264.h"
 #include "h264_sei.h"
+#include "hevc/hevc.h"
 #include "hwconfig.h"
 #include "internal.h"
 
@@ -249,6 +250,12 @@ typedef enum VTH264Entropy{
 
 static const uint8_t start_code[] = { 0, 0, 0, 1 };
 
+#define VT_HDR_SEI_MDCV 1
+#define VT_HDR_SEI_CLL  2
+/* Start code, NAL header, both messages with their 1-byte type and size,
+ * the stop bit, and room for emulation prevention bytes. */
+#define VT_HDR_SEI_MAX_SIZE (4 + 2 + (2 + 24 + 2 + 4 + 1) * 3 / 2)
+
 typedef struct ExtraSEI {
   void *data;
   size_t size;
@@ -307,6 +314,11 @@ typedef struct VTEncContext {
 
     /* can't be bool type since AVOption will access it as int */
     int a53_cc;
+
+    /* HEVC HDR10 static metadata as SEI payloads (VT_HDR_SEI_* flags). */
+    int hdr_sei;
+    uint8_t hdr_mdcv[24];
+    uint8_t hdr_cll[4];
 
     int max_slice_bytes;
     int power_efficient;
@@ -1249,6 +1261,78 @@ static int set_encoder_int_property_or_log(AVCodecContext* avctx,
     return 0;
 }
 
+/*
+ * Reads the HDR10 static metadata in the encoder's side data into SEI
+ * payloads: mastering display colour volume (ISO/IEC 23008-2 D.2.28) and
+ * content light level information (D.2.35), both big-endian. VideoToolbox
+ * takes the same layout for its session properties.
+ */
+static void vtenc_get_hdr_payloads(AVCodecContext *avctx)
+{
+    VTEncContext *vtctx = avctx->priv_data;
+    const AVFrameSideData *sd;
+
+    vtctx->hdr_sei = 0;
+
+    sd = av_frame_side_data_get(avctx->decoded_side_data,
+                                avctx->nb_decoded_side_data,
+                                AV_FRAME_DATA_MASTERING_DISPLAY_METADATA);
+    if (sd) {
+        const AVMasteringDisplayMetadata *mdm =
+            (const AVMasteringDisplayMetadata *)sd->data;
+
+        // The SEI payload needs both the primaries and the luminance.
+        if (mdm->has_primaries && mdm->has_luminance) {
+            // G, B, R, white point, then maximum and minimum luminance.
+            const int mapping[3] = {1, 2, 0};
+            const int chroma_den = 50000;
+            const int luma_den   = 10000;
+            uint8_t *buf = vtctx->hdr_mdcv;
+            uint32_t max_luma;
+
+            for (int i = 0; i < 3; i++) {
+                const int j = mapping[i];
+                AV_WB16(buf + 4 * i,
+                        FFMIN(lrint(chroma_den * av_q2d(mdm->display_primaries[j][0])), chroma_den));
+                AV_WB16(buf + 4 * i + 2,
+                        FFMIN(lrint(chroma_den * av_q2d(mdm->display_primaries[j][1])), chroma_den));
+            }
+            AV_WB16(buf + 12, FFMIN(lrint(chroma_den * av_q2d(mdm->white_point[0])), chroma_den));
+            AV_WB16(buf + 14, FFMIN(lrint(chroma_den * av_q2d(mdm->white_point[1])), chroma_den));
+            max_luma = lrint(luma_den * av_q2d(mdm->max_luminance));
+            AV_WB32(buf + 16, max_luma);
+            AV_WB32(buf + 20, FFMIN(lrint(luma_den * av_q2d(mdm->min_luminance)), max_luma));
+            vtctx->hdr_sei |= VT_HDR_SEI_MDCV;
+        }
+    }
+
+    sd = av_frame_side_data_get(avctx->decoded_side_data,
+                                avctx->nb_decoded_side_data,
+                                AV_FRAME_DATA_CONTENT_LIGHT_LEVEL);
+    if (sd) {
+        const AVContentLightMetadata *clm =
+            (const AVContentLightMetadata *)sd->data;
+
+        AV_WB16(vtctx->hdr_cll,     FFMIN(clm->MaxCLL,  65535));
+        AV_WB16(vtctx->hdr_cll + 2, FFMIN(clm->MaxFALL, 65535));
+        vtctx->hdr_sei |= VT_HDR_SEI_CLL;
+    }
+}
+
+static void vtenc_set_hdr_property(AVCodecContext *avctx, CFStringRef key,
+                                   const uint8_t *payload, size_t size,
+                                   const char *name)
+{
+    CFDataRef data = CFDataCreate(kCFAllocatorDefault, payload, size);
+
+    if (!data) {
+        av_log(avctx, AV_LOG_WARNING, "Could not allocate the %s.\n", name);
+        return;
+    }
+    set_encoder_property_or_log(avctx, key, name, data);
+    CFRelease(data);
+}
+
 static int vtenc_create_encoder(AVCodecContext   *avctx,
                                 CMVideoCodecType codec_type,
                                 CFStringRef      profile_level,
@@ -1600,75 +1684,20 @@ static int vtenc_create_encoder(AVCodecContext   *avctx,
         }
     }
 
+    if (avctx->codec_id == AV_CODEC_ID_HEVC)
+        vtenc_get_hdr_payloads(avctx);
+
 #if defined (MAC_OS_X_VERSION_10_13) && (MAC_OS_X_VERSION_MAX_ALLOWED >= MAC_OS_X_VERSION_10_13)
-    if (avctx->codec_id == AV_CODEC_ID_HEVC) {
+    if (vtctx->hdr_sei) {
         if (__builtin_available(macOS 10.13, iOS 11.0, *)) {
-            const AVFrameSideData *sd;
-            CFDataRef data;
-
-            sd = av_frame_side_data_get(avctx->decoded_side_data,
-                                        avctx->nb_decoded_side_data,
-                                        AV_FRAME_DATA_MASTERING_DISPLAY_METADATA);
-            if (sd) {
-                const AVMasteringDisplayMetadata *mdm =
-                    (const AVMasteringDisplayMetadata *)sd->data;
-
-                // The SEI payload needs both the primaries and the luminance.
-                if (mdm->has_primaries && mdm->has_luminance) {
-                    // ISO/IEC 23008-2 D.2.28, big-endian: G, B, R, white
-                    // point, then maximum and minimum luminance.
-                    const int mapping[3] = {1, 2, 0};
-                    const int chroma_den = 50000;
-                    const int luma_den   = 10000;
-                    uint8_t buf[24];
-                    uint32_t max_luma;
-
-                    for (int i = 0; i < 3; i++) {
-                        const int j = mapping[i];
-                        AV_WB16(buf + 4 * i,
-                                FFMIN(lrint(chroma_den * av_q2d(mdm->display_primaries[j][0])), chroma_den));
-                        AV_WB16(buf + 4 * i + 2,
-                                FFMIN(lrint(chroma_den * av_q2d(mdm->display_primaries[j][1])), chroma_den));
-                    }
-                    AV_WB16(buf + 12, FFMIN(lrint(chroma_den * av_q2d(mdm->white_point[0])), chroma_den));
-                    AV_WB16(buf + 14, FFMIN(lrint(chroma_den * av_q2d(mdm->white_point[1])), chroma_den));
-                    max_luma = lrint(luma_den * av_q2d(mdm->max_luminance));
-                    AV_WB32(buf + 16, max_luma);
-                    AV_WB32(buf + 20, FFMIN(lrint(luma_den * av_q2d(mdm->min_luminance)), max_luma));
-
-                    data = CFDataCreate(kCFAllocatorDefault, buf, sizeof(buf));
-                    if (data) {
-                        status = VTSessionSetProperty(vtctx->session,
-                                                      kVTCompressionPropertyKey_MasteringDisplayColorVolume,
-                                                      data);
-                        CFRelease(data);
-                        if (status)
-                            av_log(avctx, AV_LOG_WARNING, "Could not set mastering display color volume: %d\n", status);
-                    }
-                }
-            }
-
-            sd = av_frame_side_data_get(avctx->decoded_side_data,
-                                        avctx->nb_decoded_side_data,
-                                        AV_FRAME_DATA_CONTENT_LIGHT_LEVEL);
-            if (sd) {
-                const AVContentLightMetadata *clm =
-                    (const AVContentLightMetadata *)sd->data;
-                uint8_t buf[4];
-
-                AV_WB16(buf,     FFMIN(clm->MaxCLL,  65535));
-                AV_WB16(buf + 2, FFMIN(clm->MaxFALL, 65535));
-
-                data = CFDataCreate(kCFAllocatorDefault, buf, sizeof(buf));
-                if (data) {
-                    status = VTSessionSetProperty(vtctx->session,
-                                                  kVTCompressionPropertyKey_ContentLightLevelInfo,
-                                                  data);
-                    CFRelease(data);
-                    if (status)
-                        av_log(avctx, AV_LOG_WARNING, "Could not set content light level: %d\n", status);
-                }
-            }
+            if (vtctx->hdr_sei & VT_HDR_SEI_MDCV)
+                vtenc_set_hdr_property(avctx, kVTCompressionPropertyKey_MasteringDisplayColorVolume,
+                                       vtctx->hdr_mdcv, sizeof(vtctx->hdr_mdcv),
+                                       "mastering display color volume");
+            if (vtctx->hdr_sei & VT_HDR_SEI_CLL)
+                vtenc_set_hdr_property(avctx, kVTCompressionPropertyKey_ContentLightLevelInfo,
+                                       vtctx->hdr_cll, sizeof(vtctx->hdr_cll),
+                                       "content light level");
         }
     }
 #endif
@@ -2350,6 +2379,183 @@ static int get_sei_msg_bytes(const ExtraSEI* sei, int type){
     return copied_size + sei->size / 255 + 1 + type / 255 + 1;
 }
 
+typedef struct VTRBSPReader {
+    const uint8_t *p, *end;
+    int zeros;
+} VTRBSPReader;
+
+/* Reads one RBSP byte, dropping emulation prevention bytes. */
+static int vt_rbsp_byte(VTRBSPReader *r)
+{
+    int b;
+
+    if (r->p >= r->end)
+        return -1;
+    b = *r->p++;
+    if (r->zeros >= 2 && b == 3) {
+        if (r->p >= r->end)
+            return -1;
+        b = *r->p++;
+        r->zeros = 0;
+    }
+    r->zeros = b ? 0 : r->zeros + 1;
+    return b;
+}
+
+/*
+ * Returns the VT_HDR_SEI_* flags for the HDR10 messages an HEVC SEI NAL
+ * unit carries. data is the NAL unit after its two-byte header.
+ */
+static int vt_hdr_sei_in_nal(const uint8_t *data, size_t size)
+{
+    VTRBSPReader r = { data, data + size, 0 };
+    int found = 0;
+
+    while (r.end > r.p && !r.end[-1])
+        r.end--;
+
+    // Each message is byte-aligned, so only the stop bit byte is left
+    // once fewer than two bytes remain.
+    while (r.end - r.p > 1) {
+        int type = 0, len = 0, b;
+
+        do {
+            if ((b = vt_rbsp_byte(&r)) < 0)
+                return found;
+            type += b;
+        } while (b == 255);
+        do {
+            if ((b = vt_rbsp_byte(&r)) < 0)
+                return found;
+            len += b;
+        } while (b == 255);
+        if (len > r.end - r.p)
+            return found;
+
+        if (type == SEI_TYPE_MASTERING_DISPLAY_COLOUR_VOLUME)
+            found |= VT_HDR_SEI_MDCV;
+        else if (type == SEI_TYPE_CONTENT_LIGHT_LEVEL_INFO)
+            found |= VT_HDR_SEI_CLL;
+
+        while (len--)
+            if (vt_rbsp_byte(&r) < 0)
+                return found;
+    }
+    return found;
+}
+
+/* Returns the NAL unit header after the next start code, or end. */
+static const uint8_t *vt_next_nal(const uint8_t *p, const uint8_t *end)
+{
+    for (; end - p >= 3; p++)
+        if (!p[0] && !p[1] && p[2] == 1)
+            return p + 3;
+    return end;
+}
+
+/*
+ * For an HEVC access unit in Annex B form: drops a prefix SEI NAL unit that
+ * repeats an earlier one byte for byte (the parameter sets put ahead of a
+ * key frame carry the SEI of the format description, which the encoder may
+ * also write itself), and for an IRAP access unit writes a prefix SEI NAL
+ * unit with the HDR10 static metadata messages the encoder did not write,
+ * ahead of the first VCL NAL unit. size bytes of data are used and buf_size
+ * are available. Returns the new size or a negative error.
+ */
+static int vtenc_add_hdr_sei(AVCodecContext *avctx, uint8_t *data,
+                             size_t size, size_t buf_size)
+{
+    VTEncContext *vtctx = avctx->priv_data;
+    uint8_t *end = data + size;
+    uint8_t *nal = (uint8_t *)vt_next_nal(data, end);
+    uint8_t *vcl = NULL;
+    const uint8_t *seen[16];
+    size_t seen_size[16];
+    int nb_seen = 0;
+    uint8_t rbsp[2 + 24 + 2 + 4 + 1];
+    uint8_t sei[VT_HDR_SEI_MAX_SIZE];
+    int present = 0, missing, irap = 0;
+    size_t n = 0;
+    int ret;
+
+    while (nal < end) {
+        uint8_t *next = (uint8_t *)vt_next_nal(nal, end);
+        uint8_t *nal_end = next < end ? next - 3 : end;
+        uint8_t *sc = nal - 3;
+        int type, layer, dup = 0;
+
+        if (sc > data && !sc[-1])
+            sc--;
+        while (nal_end > nal && !nal_end[-1])
+            nal_end--;
+        if (nal_end - nal < 2) {
+            nal = next;
+            continue;
+        }
+        type  = (nal[0] >> 1) & 0x3f;
+        layer = ((nal[0] & 1) << 5) | (nal[1] >> 3);
+        if (type < HEVC_NAL_VPS) {
+            irap = type >= HEVC_NAL_BLA_W_LP && type <= HEVC_NAL_RSV_IRAP_VCL23;
+            vcl  = sc;
+            break;
+        }
+        if (type == HEVC_NAL_SEI_PREFIX && !layer) {
+            for (int i = 0; i < nb_seen && !dup; i++)
+                dup = seen_size[i] == nal_end - nal &&
+                      !memcmp(seen[i], nal, seen_size[i]);
+            if (dup) {
+                uint8_t *next_sc = next < end ? next - 3 : end;
+
+                if (next < end && next_sc > nal_end && !next_sc[-1])
+                    next_sc--;
+                memmove(sc, next_sc, end - next_sc);
+                end -= next_sc - sc;
+                nal = (uint8_t *)vt_next_nal(sc, end);
+                continue;
+            }
+            present |= vt_hdr_sei_in_nal(nal + 2, nal_end - nal - 2);
+            if (nb_seen < FF_ARRAY_ELEMS(seen)) {
+                seen[nb_seen]        = nal;
+                seen_size[nb_seen++] = nal_end - nal;
+            }
+        }
+        nal = next;
+    }
+    size = end - data;
+
+    missing = vtctx->hdr_sei & ~present;
+    if (!irap || !missing)
+        return size;
+
+    if (missing & VT_HDR_SEI_MDCV) {
+        rbsp[n++] = SEI_TYPE_MASTERING_DISPLAY_COLOUR_VOLUME;
+        rbsp[n++] = sizeof(vtctx->hdr_mdcv);
+        memcpy(rbsp + n, vtctx->hdr_mdcv, sizeof(vtctx->hdr_mdcv));
+        n += sizeof(vtctx->hdr_mdcv);
+    }
+    if (missing & VT_HDR_SEI_CLL) {
+        rbsp[n++] = SEI_TYPE_CONTENT_LIGHT_LEVEL_INFO;
+        rbsp[n++] = sizeof(vtctx->hdr_cll);
+        memcpy(rbsp + n, vtctx->hdr_cll, sizeof(vtctx->hdr_cll));
+        n += sizeof(vtctx->hdr_cll);
+    }
+    rbsp[n++] = 0x80;
+
+    memcpy(sei, start_code, sizeof(start_code));
+    sei[4] = HEVC_NAL_SEI_PREFIX << 1;
+    sei[5] = 1; // nuh_layer_id 0, nuh_temporal_id_plus1 1
+    ret = copy_emulation_prev(rbsp, n, sei, 6, sizeof(sei));
+    if (ret < 0 || size + 6 + ret > buf_size) {
+        av_log(avctx, AV_LOG_ERROR, "No room for the HDR10 SEI.\n");
+        return AVERROR_BUG;
+    }
+    ret += 6;
+
+    memmove(vcl + ret, vcl, end - vcl);
+    memcpy(vcl, sei, ret);
+    return size + ret;
+}
+
 static int vtenc_cm_to_avpacket(
     AVCodecContext    *avctx,
     CMSampleBufferRef sample_buffer,
@@ -2366,6 +2572,7 @@ static int vtenc_cm_to_avpacket(
     size_t  in_buf_size;
     size_t  out_buf_size;
     size_t  sei_nalu_size = 0;
+    size_t  hdr_sei_size = 0;
     int64_t dts_delta;
     int nalu_count;
     CMTime  pts;
@@ -2402,10 +2609,15 @@ static int vtenc_cm_to_avpacket(
             sei_nalu_size = sizeof(start_code) + 1 + msg_size + 1;
         }
 
+        // Room for the HDR10 SEI; the packet is shrunk if it is not needed.
+        if (vtctx->hdr_sei && avctx->codec_id == AV_CODEC_ID_HEVC && !sei)
+            hdr_sei_size = VT_HDR_SEI_MAX_SIZE;
+
         in_buf_size = CMSampleBufferGetTotalSampleSize(sample_buffer);
         out_buf_size = header_size +
                        in_buf_size +
                        sei_nalu_size +
+                       hdr_sei_size +
                        nalu_count * ((int)sizeof(start_code) - (int)length_code_size);
 
         status = ff_get_encode_buffer(avctx, pkt, out_buf_size, 0);
@@ -2429,6 +2641,15 @@ static int vtenc_cm_to_avpacket(
         if (status) {
             av_log(avctx, AV_LOG_ERROR, "Error copying packet data: %d\n", status);
             return status;
+        }
+
+        if (hdr_sei_size) {
+            int size = vtenc_add_hdr_sei(avctx, pkt->data,
+                                         out_buf_size - hdr_sei_size,
+                                         out_buf_size);
+            if (size < 0)
+                return size;
+            av_shrink_packet(pkt, size);
         }
     } else {
         size_t len;
