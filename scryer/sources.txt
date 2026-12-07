@@ -9,7 +9,7 @@
 
 # --- Codec libraries, built static and linked into ffmpeg --------------------
 
-svtav1 https://gitlab.com/AOMediaCodec/SVT-AV1.git v4.3.0 e3d63405f9ba8219913a7276c2c47d10e5d022fe all AV1 software encoder (libsvtav1)
+svtav1 https://github.com/juliobbv-p/svt-av1-hdr.git v4.3.1 421c65909eeb3703d5e8a7fda21a38374dc7565d all AV1 software encoder (libsvtav1): SVT-AV1-HDR, the fork of SVT-AV1 with the psychovisual and HDR tuning that came out of SVT-AV1-PSY
 aom https://aomedia.googlesource.com/aom v3.15.3 b141d9c45db236335351c8a4b2a14b3ade27c937 all AV1 software encoder, the second choice after SVT-AV1 (libaom)
 x265 https://bitbucket.org/multicoreware/x265_git.git 4.2 e444744c03978c1fb4e037168967020cf2648427 all HEVC software encoder, 8, 10 and 12 bit in one library (libx265)
 opus https://github.com/xiph/opus.git v1.6.1 22244de5a79bd1d6d623c32e72bf1954b56235be all Opus encoder for the audio track (libopus)
