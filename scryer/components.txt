@@ -55,6 +55,7 @@ filter aresample   all - guard aresample to 48 kHz for Opus; also the downmix be
 filter aformat     all - inserted by ffmpeg before every audio encoder
 filter format      all - inserted by ffmpeg before every video encoder; probe -vf format=nv12
 filter scale       all - pixel format conversion ffmpeg inserts when a source format differs from the encoder's
+filter pad         all - pads an odd 4:2:0 width or height to even for libx265, without resampling
 filter null        all - ffmpeg's default video graph when no -vf is given
 filter anull       all - ffmpeg's default audio graph when no -af is given
 filter hwupload    linux,windows - probe encodes upload software frames to VA-API, QSV and Vulkan devices
