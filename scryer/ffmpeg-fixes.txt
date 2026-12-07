@@ -101,9 +101,8 @@
   seen:       hardware encoder wrappers do not all write the mastering display
               and content light level from frame side data. libx265 and
               libsvtav1 carry both; libaom carries them in the Matroska track
-              only; hevc_videotoolbox writes them to the Matroska track but
-              not the bitstream. (measured) NVENC's own path writes them with
-              the pinned headers. (read, not run)
+              only. (measured) NVENC's own path writes them with the pinned
+              headers. (read, not run)
   workaround: none.
   fix:        write both from side data in each hardware encoder wrapper.
 
