@@ -3,15 +3,14 @@
 # toolchain, then smoke tested and staged for a release.
 #
 # Sources are fetched once by scryer/fetch.sh, which checks every pinned
-# commit. scryer-release.yml calls this workflow for a version tag.
+# commit.
+#
+# Run by hand only (workflow_dispatch): it is not part of pushes, pull
+# requests or the release for now.
 
 name: scryer macos
 
 on:
-  push:
-    branches: ["scryer/**"]
-  pull_request:
-    branches: ["scryer/**"]
   workflow_dispatch:
   workflow_call:
 
