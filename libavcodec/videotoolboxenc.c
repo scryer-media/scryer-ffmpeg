@@ -29,6 +29,8 @@
 #include "libavutil/attributes.h"
 #include "libavutil/avassert.h"
 #include "libavutil/imgutils.h"
+#include "libavutil/intreadwrite.h"
+#include "libavutil/mastering_display_metadata.h"
 #include "libavutil/mem.h"
 #include "libavutil/opt.h"
 #include "libavutil/pixdesc.h"
@@ -1597,6 +1599,79 @@ static int vtenc_create_encoder(AVCodecContext   *avctx,
             av_log(avctx, AV_LOG_WARNING, "Could not set gamma level: %d\n", status);
         }
     }
+
+#if defined (MAC_OS_X_VERSION_10_13) && (MAC_OS_X_VERSION_MAX_ALLOWED >= MAC_OS_X_VERSION_10_13)
+    if (avctx->codec_id == AV_CODEC_ID_HEVC) {
+        if (__builtin_available(macOS 10.13, iOS 11.0, *)) {
+            const AVFrameSideData *sd;
+            CFDataRef data;
+
+            sd = av_frame_side_data_get(avctx->decoded_side_data,
+                                        avctx->nb_decoded_side_data,
+                                        AV_FRAME_DATA_MASTERING_DISPLAY_METADATA);
+            if (sd) {
+                const AVMasteringDisplayMetadata *mdm =
+                    (const AVMasteringDisplayMetadata *)sd->data;
+
+                // The SEI payload needs both the primaries and the luminance.
+                if (mdm->has_primaries && mdm->has_luminance) {
+                    // ISO/IEC 23008-2 D.2.28, big-endian: G, B, R, white
+                    // point, then maximum and minimum luminance.
+                    const int mapping[3] = {1, 2, 0};
+                    const int chroma_den = 50000;
+                    const int luma_den   = 10000;
+                    uint8_t buf[24];
+                    uint32_t max_luma;
+
+                    for (int i = 0; i < 3; i++) {
+                        const int j = mapping[i];
+                        AV_WB16(buf + 4 * i,
+                                FFMIN(lrint(chroma_den * av_q2d(mdm->display_primaries[j][0])), chroma_den));
+                        AV_WB16(buf + 4 * i + 2,
+                                FFMIN(lrint(chroma_den * av_q2d(mdm->display_primaries[j][1])), chroma_den));
+                    }
+                    AV_WB16(buf + 12, FFMIN(lrint(chroma_den * av_q2d(mdm->white_point[0])), chroma_den));
+                    AV_WB16(buf + 14, FFMIN(lrint(chroma_den * av_q2d(mdm->white_point[1])), chroma_den));
+                    max_luma = lrint(luma_den * av_q2d(mdm->max_luminance));
+                    AV_WB32(buf + 16, max_luma);
+                    AV_WB32(buf + 20, FFMIN(lrint(luma_den * av_q2d(mdm->min_luminance)), max_luma));
+
+                    data = CFDataCreate(kCFAllocatorDefault, buf, sizeof(buf));
+                    if (data) {
+                        status = VTSessionSetProperty(vtctx->session,
+                                                      kVTCompressionPropertyKey_MasteringDisplayColorVolume,
+                                                      data);
+                        CFRelease(data);
+                        if (status)
+                            av_log(avctx, AV_LOG_WARNING, "Could not set mastering display color volume: %d\n", status);
+                    }
+                }
+            }
+
+            sd = av_frame_side_data_get(avctx->decoded_side_data,
+                                        avctx->nb_decoded_side_data,
+                                        AV_FRAME_DATA_CONTENT_LIGHT_LEVEL);
+            if (sd) {
+                const AVContentLightMetadata *clm =
+                    (const AVContentLightMetadata *)sd->data;
+                uint8_t buf[4];
+
+                AV_WB16(buf,     FFMIN(clm->MaxCLL,  65535));
+                AV_WB16(buf + 2, FFMIN(clm->MaxFALL, 65535));
+
+                data = CFDataCreate(kCFAllocatorDefault, buf, sizeof(buf));
+                if (data) {
+                    status = VTSessionSetProperty(vtctx->session,
+                                                  kVTCompressionPropertyKey_ContentLightLevelInfo,
+                                                  data);
+                    CFRelease(data);
+                    if (status)
+                        av_log(avctx, AV_LOG_WARNING, "Could not set content light level: %d\n", status);
+                }
+            }
+        }
+    }
+#endif
 
     if (!vtctx->has_b_frames && avctx->codec_id != AV_CODEC_ID_PRORES) {
         status = VTSessionSetProperty(vtctx->session,
