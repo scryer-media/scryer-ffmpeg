@@ -26,11 +26,13 @@
 #             at DIR. The standalone builds pass none.
 # This script fetches and builds no dependency; fetch.sh and deps.sh do.
 #
-# Runs on macOS (arm64), Linux (x86_64) and Windows (x86_64). On Windows it
-# runs in MSYS2's bash with the UCRT64 tools (make, nasm, pkgconf), the MSVC
-# x64 environment imported (vcvars64: INCLUDE, LIB, and rc.exe on PATH) and
-# clang, lld-link, llvm-ar, llvm-nm and llvm-strip from the LLVM release
-# build.conf's WINDOWS_LLVM names first on PATH.
+# Runs on macOS (arm64), Linux (x86_64 and aarch64) and Windows (x86_64).
+# build.conf's <PLATFORM>_<ARCH>_WITHOUT drops externals on the machine's
+# architecture (uname -m) as --without does. On Windows it runs in MSYS2's
+# bash with the UCRT64 tools (make, nasm, pkgconf), the MSVC x64 environment
+# imported (vcvars64: INCLUDE, LIB, and rc.exe on PATH) and clang, lld-link,
+# llvm-ar, llvm-nm and llvm-strip from the LLVM release build.conf's
+# WINDOWS_LLVM names first on PATH.
 
 set -eu
 
@@ -78,6 +80,9 @@ conf() {
     sed -n "s/^$1=//p" "$here/build.conf" | head -n 1
 }
 upper=$(echo "$platform" | tr '[:lower:]' '[:upper:]')
+# The externals build.conf leaves out on this machine's architecture.
+arch=$(uname -m | tr '[:lower:]' '[:upper:]')
+without="$without $(conf "${upper}_${arch}_WITHOUT")"
 
 base_tag=$(conf BASE_TAG)
 base_commit=$(conf BASE_COMMIT)
@@ -164,6 +169,16 @@ export PKG_CONFIG_LIBDIR PKG_CONFIG_PATH
 CPATH="$deps_prefix/include"
 LIBRARY_PATH="$deps_prefix/lib"
 export CPATH LIBRARY_PATH
+# pkg-config leaves out a -L that is on LIBRARY_PATH, and the compiler
+# searches LIBRARY_PATH after its own folders. Where the build machine has a
+# shared library of the same name there (zlib in the Linux build image), the
+# link would take that one. On Linux pkg-config keeps the -L, so the link
+# line names the private prefix first; the configuration line still has no
+# path.
+if [ "$platform" = linux ]; then
+    PKG_CONFIG_ALLOW_SYSTEM_LIBS=1
+    export PKG_CONFIG_ALLOW_SYSTEM_LIBS
+fi
 # clang (MSVC target) and lld-link search INCLUDE and LIB, which the MSVC
 # environment (vcvars64) sets for its own headers and libraries; the private
 # prefix goes first, as a native path.
