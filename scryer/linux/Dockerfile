@@ -9,7 +9,14 @@
 # this base, the toolchain and everything it builds need glibc 2.28 only.
 #
 # gcc-toolset-14 is the compiler that builds GCC; nothing else uses it.
-FROM quay.io/pypa/manylinux_2_28_x86_64@sha256:d325f4e0a9735c2dd2f37e20ebd5e3c062ad21de0f33cdb8b932d094662f0c05
+#
+# The base is the manylinux_2_28 image for the architecture the image is
+# built for (TARGETARCH, which the builder sets: amd64 or arm64), each
+# pinned by digest. The builder pulls only the one it uses.
+ARG TARGETARCH
+FROM quay.io/pypa/manylinux_2_28_x86_64@sha256:d325f4e0a9735c2dd2f37e20ebd5e3c062ad21de0f33cdb8b932d094662f0c05 AS base-amd64
+FROM quay.io/pypa/manylinux_2_28_aarch64@sha256:30c76996869faa6f490fd7f77ba3f67a87618addce04f32e7c5ce0e012777b46 AS base-arm64
+FROM base-${TARGETARCH}
 # nasm (AppStream) and ninja (PowerTools) for the libraries; flex, GMP, MPFR
 # and MPC for building GCC from its repository. AlmaLinux 8 only; EPEL and
 # every other configured repository stay off.
