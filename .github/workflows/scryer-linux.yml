@@ -44,7 +44,7 @@ concurrency:
 
 jobs:
   toolchain-gcc:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 120
     outputs:
       key: ${{ steps.key.outputs.key }}
@@ -93,7 +93,7 @@ jobs:
 
   toolchain-llvm:
     needs: toolchain-gcc
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 180
     outputs:
       key: ${{ steps.key.outputs.key }}
@@ -145,7 +145,7 @@ jobs:
 
   standalone:
     needs: toolchain-llvm
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -235,7 +235,7 @@ jobs:
 
   container:
     needs: toolchain-llvm
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
