@@ -1,17 +1,14 @@
-# Builds Scryer ffmpeg for Linux x86_64 two ways from the recipe in scryer/:
+# Builds Scryer ffmpeg for Linux x86_64 from the recipe in scryer/: one
+# static binary for any distribution with glibc 2.28 or newer, built in
+# scryer/linux/Dockerfile's image.
 #
-#   standalone  one static binary for any distribution with glibc 2.28 or
-#               newer, built in scryer/linux/Dockerfile's image
-#   container   the transcode worker's distroless image with the GPU user
-#               space, built by scryer/container/Dockerfile
-#
-# Both compile with the Linux toolchain (clang, mold, LLVM's archive tools,
+# It compiles with the Linux toolchain (clang, mold, LLVM's archive tools,
 # and GCC's runtime) that scryer/linux/toolchain.sh builds from source. It
 # takes hours on a hosted runner, so it is built in two jobs and kept in
 # GitHub Actions' cache: toolchain-gcc builds GCC and mold, toolchain-llvm
 # adds LLVM to that prefix. Each key is a hash of the sources.txt lines and
 # the scripts that go into it, so a cached toolchain is rebuilt only when one
-# of those changes. The builds restore the full toolchain and stop if it is
+# of those changes. The build restores the full toolchain and stops if it is
 # not cached.
 #
 # Sources are fetched once per job by scryer/fetch.sh, which checks every
@@ -231,70 +228,4 @@ jobs:
         with:
           name: scryer-ffmpeg-staged-linux-x86_64
           path: ${{ runner.temp }}/staged/
-          if-no-files-found: error
-
-  container:
-    needs: toolchain-llvm
-    runs-on: ubuntu-26.04
-    timeout-minutes: 180
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/toolchain
-          key: ${{ needs.toolchain-llvm.outputs.key }}
-          fail-on-cache-miss: true
-
-      - name: Fetch pinned sources
-        run: |
-          sh scryer/fetch.sh --platform linux
-          sh scryer/fetch.sh --platform container
-
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-
-      - name: Build the image
-        run: |
-          docker buildx build --load --build-arg "JOBS=$(nproc)" \
-            --build-context "ffsrc=$GITHUB_WORKSPACE" \
-            --build-context "recipe=$GITHUB_WORKSPACE/scryer" \
-            --build-context "linuxtc=$RUNNER_TEMP/toolchain" \
-            -f scryer/container/Dockerfile -t scryer-ffmpeg:ci scryer/container
-
-      - name: Check the image
-        run: |
-          run() {
-            docker run --rm --network none --read-only --cap-drop ALL \
-              --security-opt no-new-privileges --user 12345:12345 \
-              --tmpfs /tmp scryer-ffmpeg:ci "$@"
-          }
-          run -hide_banner -version
-          encoders=$(run -hide_banner -encoders)
-          echo "$encoders"
-          for e in libsvtav1 libaom-av1 libx265 libopus av1_vaapi hevc_vaapi \
-                   av1_qsv hevc_qsv av1_nvenc hevc_nvenc av1_vulkan hevc_vulkan; do
-            echo "$encoders" | grep -q " $e " || { echo "missing encoder $e" >&2; exit 1; }
-          done
-          if echo "$encoders" | grep -i 264; then
-            echo "the image has an H.264 encoder" >&2; exit 1
-          fi
-          # A software encode as an arbitrary user on a read-only root.
-          run -nostdin -hide_banner -v error \
-            -filter_complex "testsrc2=s=320x180:r=24:d=1,format=yuv420p" \
-            -c:v libsvtav1 -preset 10 -f matroska -y /tmp/out.mkv
-
-      - name: Package
-        run: |
-          mkdir out
-          docker save scryer-ffmpeg:ci | zstd -T0 -10 -o out/scryer-ffmpeg-image.tar.zst
-          (cd out && sha256sum scryer-ffmpeg-image.tar.zst > scryer-ffmpeg-image.tar.zst.sha256)
-          docker image inspect scryer-ffmpeg:ci --format '{{.Id}} {{.Size}}' | tee out/image.txt
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: scryer-ffmpeg-container-x86_64
-          path: out/
           if-no-files-found: error

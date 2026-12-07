@@ -3,11 +3,9 @@
 # The platform workflows build, test and stage each binary from the tag. The
 # release job then:
 #
-#   - pushes the container image to the registry under the version and signs
-#     it by digest;
 #   - packages one archive per target and the manifest scryer-ffmpeg.json
 #     (scryer/release/package.sh), which names every archive with its size,
-#     BLAKE3 and SHA-256, and the image with its digest;
+#     BLAKE3 and SHA-256;
 #   - signs the manifest with Sigstore as this workflow at the tag, and checks
 #     the signature;
 #   - creates the GitHub release with the archives, the manifest and its
@@ -44,11 +42,9 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: write
-      packages: write
       id-token: write
     env:
       TAG: ${{ github.ref_name }}
-      IMAGE: ghcr.io/${{ github.repository }}
       TARGETS: linux-x86_64 macos-aarch64 windows-x86_64
       SIGNER: https://github.com/${{ github.repository }}/.github/workflows/scryer-release.yml@${{ github.ref }}
       ISSUER: https://token.actions.githubusercontent.com
@@ -84,37 +80,6 @@ jobs:
           pattern: scryer-ffmpeg-staged-*
           path: ${{ runner.temp }}/artifacts
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: scryer-ffmpeg-container-x86_64
-          path: ${{ runner.temp }}/image
-
-      - name: Push and sign the image
-        env:
-          REGISTRY_TOKEN: ${{ github.token }}
-          REGISTRY_USER: ${{ github.actor }}
-        run: |
-          (cd "$RUNNER_TEMP/image" && sha256sum -c scryer-ffmpeg-image.tar.zst.sha256)
-          zstd -dc "$RUNNER_TEMP/image/scryer-ffmpeg-image.tar.zst" | docker load
-          # The image's ffmpeg is the tag's build too.
-          line=$(docker run --rm --network none scryer-ffmpeg:ci -version | head -n 1)
-          extra=$(sed -n 's/^EXTRA_VERSION=//p' scryer/build.conf | head -n 1)
-          case "$line" in
-            "ffmpeg version $TAG-$extra "*) ;;
-            *) echo "the image was built as '$line'" >&2; exit 1 ;;
-          esac
-          echo "$REGISTRY_TOKEN" | docker login ghcr.io -u "$REGISTRY_USER" --password-stdin
-          docker tag scryer-ffmpeg:ci "$IMAGE:$VERSION"
-          docker push "$IMAGE:$VERSION"
-          ref=$(docker image inspect "$IMAGE:$VERSION" --format '{{index .RepoDigests 0}}')
-          case "$ref" in
-            "$IMAGE@sha256:"*) ;;
-            *) echo "unexpected image reference: $ref" >&2; exit 1 ;;
-          esac
-          cosign sign --yes "$ref"
-          cosign verify --certificate-identity "$SIGNER" --certificate-oidc-issuer "$ISSUER" "$ref" > /dev/null
-          echo "IMAGE_REF=$ref" >> "$GITHUB_ENV"
-
       - name: Package
         run: |
           mkdir "$RUNNER_TEMP/staged"
@@ -124,8 +89,7 @@ jobs:
             set -- "$@" --target "$target"
           done
           sh scryer/release/package.sh --tag "$TAG" --commit "$GITHUB_SHA" \
-            --staged "$RUNNER_TEMP/staged" --out "$RUNNER_TEMP/release" \
-            --image "$IMAGE_REF" "$@"
+            --staged "$RUNNER_TEMP/staged" --out "$RUNNER_TEMP/release" "$@"
           cat "$RUNNER_TEMP/release/scryer-ffmpeg.json"
 
       - name: Sign the manifest
@@ -143,7 +107,7 @@ jobs:
           {
             echo "Scryer ffmpeg $VERSION, from FFmpeg ${TAG%-scryer.*}."
             echo
-            echo "\`scryer-ffmpeg.json\` names each archive with its BLAKE3 and SHA-256, and the container image \`$IMAGE_REF\`. It is signed with Sigstore by this repository's release workflow at this tag; the bundle is \`scryer-ffmpeg.json.sigstore.json\`."
+            echo "\`scryer-ffmpeg.json\` names each archive with its BLAKE3 and SHA-256. It is signed with Sigstore by this repository's release workflow at this tag; the bundle is \`scryer-ffmpeg.json.sigstore.json\`."
           } > "$RUNNER_TEMP/notes.md"
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Scryer ffmpeg $VERSION" --notes-file "$RUNNER_TEMP/notes.md" \

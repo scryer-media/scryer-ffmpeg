@@ -2,14 +2,13 @@
 # Package a release: one archive per target and the manifest that names them.
 #
 #   scryer/release/package.sh --tag TAG --commit COMMIT --staged DIR --out DIR
-#                             [--target TARGET]... [--image NAME@DIGEST]
+#                             [--target TARGET]...
 #
 # DIR/TARGET is what stage.sh wrote for each target, by default all four:
 # linux-x86_64, linux-aarch64, macos-aarch64 and windows-x86_64. TAG is the
 # release tag, n<base>-scryer.<n>; the version is the tag without its n.
 # Every staged binary must report the tag as its version, so a release is
-# never packaged from a build of another commit. --image records the
-# container image published for the release, by its registry name and digest.
+# never packaged from a build of another commit.
 #
 # Writes to --out, which must be new or empty:
 #
@@ -32,7 +31,6 @@ commit=
 staged=
 out=
 targets=
-image=
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -41,7 +39,6 @@ while [ $# -gt 0 ]; do
         --staged) staged=$2; shift 2 ;;
         --out) out=$2; shift 2 ;;
         --target) targets="$targets $2"; shift 2 ;;
-        --image) image=$2; shift 2 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
 done
@@ -59,10 +56,6 @@ if ! printf '%s\n' "$commit" | grep -Eq '^[0-9a-f]{40}$'; then
     echo "commit $commit is not a full commit id" >&2
     exit 1
 fi
-case "$image" in
-    ""|*@sha256:*) ;;
-    *) echo "image $image is not NAME@sha256:DIGEST" >&2; exit 1 ;;
-esac
 version=${tag#n}
 extra=$(sed -n 's/^EXTRA_VERSION=//p' "$here/../build.conf" | head -n 1)
 version_line="$tag-$extra"
@@ -133,11 +126,9 @@ done
 
 jq -s \
     --arg version "$version" --arg tag "$tag" --arg commit "$commit" \
-    --arg version_line "$version_line" --arg image "$image" \
+    --arg version_line "$version_line" \
     '{schema: "scryer.ffmpeg.release.v1", version: $version, tag: $tag,
-      commit: $commit, version_line: $version_line, artifacts: .}
-     + (if $image == "" then {} else
-        {image: {name: ($image | split("@")[0]), digest: ($image | split("@")[1])}} end)' \
+      commit: $commit, version_line: $version_line, artifacts: .}' \
     "$entries" > "$out/scryer-ffmpeg.json"
 rm -f "$entries"
 echo "wrote $out/scryer-ffmpeg.json"
