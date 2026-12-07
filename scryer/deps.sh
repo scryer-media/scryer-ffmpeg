@@ -12,6 +12,10 @@
 #   linux    the same, plus zlib nvcodec vulkan_headers libdrm libva libvpl
 #   windows  the same, plus zlib nvcodec vulkan_headers amf libvpl
 #
+# less any build.conf leaves out on the machine's architecture
+# (<PLATFORM>_<ARCH>_WITHOUT; libvpl on Linux aarch64). The --container set
+# below is not filtered.
+#
 # --container builds for the worker's container image (Linux only,
 # container/Dockerfile): the linux set with libdrm_shared in place of
 # libdrm, plus the GPU user space the image ships, built shared with a
@@ -34,10 +38,10 @@
 # dav1d, libdrm and libva build with meson, run from its pinned checkout
 # (sources.txt) with the host's python3; it is never installed.
 #
-# Runs on macOS (arm64), Linux (x86_64) and Windows (x86_64). On Windows it
-# runs in MSYS2's bash with the UCRT64 tools (cmake, ninja, nasm, python3,
-# make), the MSVC x64 environment imported (vcvars64: INCLUDE and LIB) and
-# clang-cl, lld-link and llvm-lib from the LLVM release build.conf's
+# Runs on macOS (arm64), Linux (x86_64 and aarch64) and Windows (x86_64). On
+# Windows it runs in MSYS2's bash with the UCRT64 tools (cmake, ninja, nasm,
+# python3, make), the MSVC x64 environment imported (vcvars64: INCLUDE and
+# LIB) and clang-cl, lld-link and llvm-lib from the LLVM release build.conf's
 # WINDOWS_LLVM names first on PATH.
 
 set -eu
@@ -81,7 +85,9 @@ if [ "$container" = 1 ]; then
         svtav1 aom x265 opus dav1d gmmlib media_driver vpl_gpu_rt directx_headers mesa \
         vulkan_loader
 fi
+defaults=0
 if [ $# -eq 0 ]; then
+    defaults=1
     case "$platform" in
         macos) set -- svtav1 aom x265 opus dav1d ;;
         linux) set -- zlib nvcodec vulkan_headers libdrm libva libvpl svtav1 aom x265 opus dav1d ;;
@@ -106,6 +112,15 @@ CFLAGS_PATHS="-ffile-prefix-map=$(native_path "$src_dir")/= -ffile-prefix-map=$(
 conf() {
     sed -n "s/^$(echo "$platform" | tr '[:lower:]' '[:upper:]')_$1=//p" "$here/build.conf" | head -n 1
 }
+# The default set less the libraries build.conf leaves out on this machine's
+# architecture; libraries named on the command line are built as asked.
+if [ "$defaults" = 1 ]; then
+    skip=" $(conf "$(uname -m | tr '[:lower:]' '[:upper:]')_WITHOUT") "
+    for name in "$@"; do
+        shift
+        case "$skip" in *" $name "*) ;; *) set -- "$@" "$name" ;; esac
+    done
+fi
 # Link-time optimisation, when build.conf sets it for the platform: the
 # libraries are compiled to bitcode and optimised with ffmpeg at its link.
 lto=$(conf LTO)
@@ -261,8 +276,12 @@ build_svtav1() {
     b="$build_root/svtav1"
     # SVT-AV1 writes its library to <source>/Bin unless told otherwise; keep
     # it in the build tree so the source stays untouched (and may be read-only).
+    # clang-cl needs one file's CPU option set for it (see the included file).
+    include=
+    [ "$platform" != windows ] ||
+        include="-DCMAKE_PROJECT_INCLUDE=$(native_path "$here/cmake/svtav1-clang-cl.cmake")"
     # shellcheck disable=SC2046
-    cmake -S "$s" -B "$b" $(cmake_common) \
+    cmake -S "$s" -B "$b" $(cmake_common) ${include:+"$include"} \
         -DBUILD_APPS=OFF -DBUILD_TESTING=OFF -DSVT_AV1_LTO=OFF \
         -DEXCLUDE_HASH=ON -DREPRODUCIBLE_BUILDS=ON "-DCMAKE_OUTPUT_DIRECTORY=$b/Bin"
     cmake --build "$b" -j "$jobs"

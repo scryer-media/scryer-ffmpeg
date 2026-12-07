@@ -1,0 +1,138 @@
+# Builds Scryer ffmpeg for Windows x86_64 (MSVC ABI) from the recipe in
+# scryer/: one ffmpeg.exe with the codec libraries and the C runtime linked
+# static, then smoke tested and staged for a release.
+#
+# The build runs in the runner's MSYS2 (UCRT64 tools) with the MSVC x64
+# environment imported and the LLVM release build.conf pins (WINDOWS_LLVM)
+# first on PATH. That release is downloaded from LLVM's GitHub releases and
+# checked against WINDOWS_LLVM_SHA256. Sources are fetched once by
+# scryer/fetch.sh, which checks every pinned commit. scryer-release.yml calls
+# this workflow for a version tag.
+
+name: scryer windows
+
+on:
+  push:
+    branches: ["scryer/**"]
+  pull_request:
+    branches: ["scryer/**"]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scryer-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: C:\msys64\usr\bin\bash.exe -leo pipefail {0}
+
+env:
+  MSYSTEM: UCRT64
+  CHERE_INVOKING: "1"
+  MSYS2_PATH_TYPE: inherit
+
+jobs:
+  standalone:
+    runs-on: windows-2025
+    timeout-minutes: 180
+    steps:
+      - name: Keep line endings
+        shell: pwsh
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Import the MSVC x64 environment
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw "no Visual Studio with the x64 C++ tools" }
+          $names = 'INCLUDE', 'LIB', 'LIBPATH', 'WindowsSdkDir', 'WindowsSDKVersion', 'VCToolsInstallDir'
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | ForEach-Object {
+            $name, $value = $_ -split '=', 2
+            if ($names -contains $name) { "$name=$value" >> $env:GITHUB_ENV }
+            elseif ($name -eq 'PATH') { "MSVC_PATH=$value" >> $env:GITHUB_ENV }
+          }
+
+      - name: Build tools
+        run: |
+          pacman -S --needed --noconfirm make tar zstd \
+            mingw-w64-ucrt-x86_64-nasm mingw-w64-ucrt-x86_64-pkgconf \
+            mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja \
+            mingw-w64-ucrt-x86_64-python
+
+      - name: LLVM
+        run: |
+          conf() { sed -n "s/^$1=//p" scryer/build.conf | head -n 1; }
+          version=$(conf WINDOWS_LLVM)
+          name="clang+llvm-$version-x86_64-pc-windows-msvc"
+          temp=$(cygpath -u "$RUNNER_TEMP")
+          curl -fsSL --proto '=https' --tlsv1.2 -o "$temp/llvm.tar.zst" \
+            "https://github.com/llvm/llvm-project/releases/download/llvmorg-$version/$name.tar.zst"
+          echo "$(conf WINDOWS_LLVM_SHA256) *$temp/llvm.tar.zst" | sha256sum -c -
+          mkdir "$temp/llvm"
+          # The archive is compressed with a window larger than zstd's
+          # default decoding limit.
+          zstd -dc --long=31 "$temp/llvm.tar.zst" \
+            | tar -xf - -C "$temp/llvm" --strip-components=1 "$name/bin" "$name/lib/clang"
+          rm "$temp/llvm.tar.zst"
+          # The pinned LLVM first, then the MSYS2 tools, then MSVC's (rc.exe).
+          echo "SCRYER_PATH=$temp/llvm/bin:$PATH:$(cygpath -u -p "$MSVC_PATH")" >> "$GITHUB_ENV"
+
+      - name: Fetch pinned sources
+        run: sh scryer/fetch.sh --platform windows
+
+      - name: Build the libraries and ffmpeg
+        run: |
+          export PATH="$SCRYER_PATH"
+          clang --version | head -n 1
+          jobs=$(nproc)
+          sh scryer/deps.sh --platform windows --jobs "$jobs"
+          sh scryer/build.sh --platform windows --build-dir "$(cygpath -u "$RUNNER_TEMP")/ffmpeg" --jobs "$jobs"
+
+      - name: Check the imported libraries and the encoders
+        run: |
+          export PATH="$SCRYER_PATH"
+          ff="$(cygpath -u "$RUNNER_TEMP")/ffmpeg/ffmpeg.exe"
+          imports=$(llvm-readobj --coff-imports "$ff" | sed -n 's/^ *Name: //p' | tr '[:upper:]' '[:lower:]' | sort -u)
+          echo "$imports"
+          # The static C runtime: no Visual C++ or UCRT redistributable.
+          if echo "$imports" | grep -E '^(vcruntime|msvcp|ucrtbase|api-ms-win-crt)'; then
+            echo "the binary needs a C runtime library" >&2; exit 1
+          fi
+          encoders=$("$ff" -hide_banner -encoders | tr -d '\r')
+          echo "$encoders"
+          for e in libsvtav1 libaom-av1 libx265 libopus av1_qsv hevc_qsv \
+                   av1_nvenc hevc_nvenc av1_amf hevc_amf; do
+            echo "$encoders" | grep -q " $e " || { echo "missing encoder $e" >&2; exit 1; }
+          done
+          if echo "$encoders" | grep -i 264; then
+            echo "the binary has an H.264 encoder" >&2; exit 1
+          fi
+
+      - name: Smoke test
+        run: |
+          temp=$(cygpath -u "$RUNNER_TEMP")
+          sh scryer/smoke.sh "$temp/ffmpeg/ffmpeg.exe" "$temp/smoke"
+
+      - name: Stage the release files
+        run: |
+          temp=$(cygpath -u "$RUNNER_TEMP")
+          sh scryer/release/stage.sh --target windows-x86_64 \
+            --binary "$temp/ffmpeg/ffmpeg.exe" \
+            --configure "$temp/ffmpeg/scryer-configure.txt" \
+            --out "$temp/staged"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scryer-ffmpeg-staged-windows-x86_64
+          path: ${{ runner.temp }}/staged/
+          if-no-files-found: error

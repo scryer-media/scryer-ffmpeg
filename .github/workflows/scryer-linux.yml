@@ -1,17 +1,15 @@
-# Builds Scryer ffmpeg for Linux x86_64 two ways from the recipe in scryer/:
+# Builds Scryer ffmpeg for Linux x86_64 and aarch64 from the recipe in
+# scryer/: one static binary per architecture for any distribution with glibc
+# 2.28 or newer, built in scryer/linux/Dockerfile's image on a runner of that
+# architecture.
 #
-#   standalone  one static binary for any distribution with glibc 2.28 or
-#               newer, built in scryer/linux/Dockerfile's image
-#   container   the transcode worker's distroless image with the GPU user
-#               space, built by scryer/container/Dockerfile
-#
-# Both compile with the Linux toolchain (clang, mold, LLVM's archive tools,
+# It compiles with the Linux toolchain (clang, mold, LLVM's archive tools,
 # and GCC's runtime) that scryer/linux/toolchain.sh builds from source. It
 # takes hours on a hosted runner, so it is built in two jobs and kept in
 # GitHub Actions' cache: toolchain-gcc builds GCC and mold, toolchain-llvm
-# adds LLVM to that prefix. Each key is a hash of the sources.txt lines and
-# the scripts that go into it, so a cached toolchain is rebuilt only when one
-# of those changes. The builds restore the full toolchain and stop if it is
+# adds LLVM to that prefix. Each key names the architecture and is a hash of
+# the sources.txt lines and the scripts that go into it, so a cached
+# toolchain is rebuilt only when one of those changes. The build restores the full toolchain and stops if it is
 # not cached.
 #
 # Sources are fetched once per job by scryer/fetch.sh, which checks every
@@ -20,6 +18,10 @@
 # builds themselves run without network access. The toolchain-gcc key covers
 # the Rust release and mold's git sources through their sources.txt lines;
 # mold's crates.io crates are pinned by mold's Cargo.lock at its commit.
+#
+# The standalone job also stages the binary's release files
+# (scryer/release/stage.sh). scryer-release.yml calls this workflow for a
+# version tag and packages what it staged.
 
 name: scryer linux
 
@@ -29,6 +31,7 @@ on:
   pull_request:
     branches: ["scryer/**"]
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -39,26 +42,36 @@ concurrency:
 
 jobs:
   toolchain-gcc:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    outputs:
-      key: ${{ steps.key.outputs.key }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-26.04
+            rust: rust
+          - arch: aarch64
+            runner: ubuntu-26.04-arm
+            rust: rust-aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Cache key
+      - name: Cache keys
         id: key
         run: |
-          sum=$( { grep -E '^(gcc|mold|rust|mimalloc_rust|mimalloc-v2|mimalloc-v3) ' scryer/sources.txt; cat scryer/linux/toolchain.sh scryer/linux/Dockerfile; } | sha256sum | cut -c1-32)
-          echo "key=scryer-toolchain-gcc-$sum" >> "$GITHUB_OUTPUT"
+          gcc=$( { grep -E '^(gcc|mold|${{ matrix.rust }}|mimalloc_rust|mimalloc-v2|mimalloc-v3) ' scryer/sources.txt; cat scryer/linux/toolchain.sh scryer/linux/Dockerfile; } | sha256sum | cut -c1-32)
+          llvm=$( { echo "$gcc"; grep -E '^llvm-project ' scryer/sources.txt; } | sha256sum | cut -c1-32)
+          echo "gcc=scryer-toolchain-gcc-${{ matrix.arch }}-$gcc" >> "$GITHUB_OUTPUT"
+          echo "llvm=scryer-toolchain-llvm-${{ matrix.arch }}-$llvm" >> "$GITHUB_OUTPUT"
 
       - id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/toolchain
-          key: ${{ steps.key.outputs.key }}
+          key: ${{ steps.key.outputs.gcc }}
           lookup-only: true
 
       - name: Build GCC and mold
@@ -84,37 +97,47 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/toolchain
-          key: ${{ steps.key.outputs.key }}
+          key: ${{ steps.key.outputs.gcc }}
 
   toolchain-llvm:
     needs: toolchain-gcc
-    runs-on: ubuntu-24.04
-    timeout-minutes: 180
-    outputs:
-      key: ${{ steps.key.outputs.key }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-26.04
+            rust: rust
+          - arch: aarch64
+            runner: ubuntu-26.04-arm
+            rust: rust-aarch64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Cache key
+      - name: Cache keys
         id: key
         run: |
-          sum=$( { echo "${{ needs.toolchain-gcc.outputs.key }}"; grep -E '^llvm-project ' scryer/sources.txt; } | sha256sum | cut -c1-32)
-          echo "key=scryer-toolchain-llvm-$sum" >> "$GITHUB_OUTPUT"
+          gcc=$( { grep -E '^(gcc|mold|${{ matrix.rust }}|mimalloc_rust|mimalloc-v2|mimalloc-v3) ' scryer/sources.txt; cat scryer/linux/toolchain.sh scryer/linux/Dockerfile; } | sha256sum | cut -c1-32)
+          llvm=$( { echo "$gcc"; grep -E '^llvm-project ' scryer/sources.txt; } | sha256sum | cut -c1-32)
+          echo "gcc=scryer-toolchain-gcc-${{ matrix.arch }}-$gcc" >> "$GITHUB_OUTPUT"
+          echo "llvm=scryer-toolchain-llvm-${{ matrix.arch }}-$llvm" >> "$GITHUB_OUTPUT"
 
       - id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/toolchain
-          key: ${{ steps.key.outputs.key }}
+          key: ${{ steps.key.outputs.llvm }}
           lookup-only: true
 
       - if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/toolchain
-          key: ${{ needs.toolchain-gcc.outputs.key }}
+          key: ${{ steps.key.outputs.gcc }}
           fail-on-cache-miss: true
 
       - name: Build LLVM
@@ -136,11 +159,21 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/toolchain
-          key: ${{ steps.key.outputs.key }}
+          key: ${{ steps.key.outputs.llvm }}
 
   standalone:
     needs: toolchain-llvm
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-26.04
+            rust: rust
+          - arch: aarch64
+            runner: ubuntu-26.04-arm
+            rust: rust-aarch64
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -148,10 +181,18 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Cache keys
+        id: key
+        run: |
+          gcc=$( { grep -E '^(gcc|mold|${{ matrix.rust }}|mimalloc_rust|mimalloc-v2|mimalloc-v3) ' scryer/sources.txt; cat scryer/linux/toolchain.sh scryer/linux/Dockerfile; } | sha256sum | cut -c1-32)
+          llvm=$( { echo "$gcc"; grep -E '^llvm-project ' scryer/sources.txt; } | sha256sum | cut -c1-32)
+          echo "gcc=scryer-toolchain-gcc-${{ matrix.arch }}-$gcc" >> "$GITHUB_OUTPUT"
+          echo "llvm=scryer-toolchain-llvm-${{ matrix.arch }}-$llvm" >> "$GITHUB_OUTPUT"
+
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/toolchain
-          key: ${{ needs.toolchain-llvm.outputs.key }}
+          key: ${{ steps.key.outputs.llvm }}
           fail-on-cache-miss: true
 
       - name: Fetch pinned sources
@@ -188,18 +229,22 @@ jobs:
           fi
           needed=$(objdump -p "$ff" | awk '$1 == "NEEDED" { print $2 }')
           echo "$needed"
-          if echo "$needed" | grep -E 'libstdc\+\+|libgcc_s'; then
-            echo "the binary needs a compiler runtime library" >&2; exit 1
-          fi
-          if "$ff" -hide_banner -encoders | grep -i 264; then
-            echo "the binary has an H.264 encoder" >&2; exit 1
+          # glibc and libva only: the compiler runtime and every codec
+          # library, zlib included, are linked in.
+          if echo "$needed" | grep -Ev '^(libc|libm|libdl|libpthread|librt)\.so\.[0-9]+$|^ld-linux-.*\.so\.[0-9]+$|^libva(-drm)?\.so\.2$'; then
+            echo "the binary needs a library it should not" >&2; exit 1
           fi
 
       - name: Smoke test
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libva2 libva-drm2
-          sh scryer/smoke.sh "$RUNNER_TEMP/work/ffmpeg/ffmpeg" "$RUNNER_TEMP/smoke"
+          ff="$RUNNER_TEMP/work/ffmpeg/ffmpeg"
+          encoders=$("$ff" -hide_banner -encoders)
+          if echo "$encoders" | grep -i 264; then
+            echo "the binary has an H.264 encoder" >&2; exit 1
+          fi
+          sh scryer/smoke.sh "$ff" "$RUNNER_TEMP/smoke"
 
       - name: Package
         run: |
@@ -211,72 +256,19 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: scryer-ffmpeg-linux-x86_64-glibc2.28
+          name: scryer-ffmpeg-linux-${{ matrix.arch }}-glibc2.28
           path: out/
           if-no-files-found: error
 
-  container:
-    needs: toolchain-llvm
-    runs-on: ubuntu-24.04
-    timeout-minutes: 180
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/toolchain
-          key: ${{ needs.toolchain-llvm.outputs.key }}
-          fail-on-cache-miss: true
-
-      - name: Fetch pinned sources
+      - name: Stage the release files
         run: |
-          sh scryer/fetch.sh --platform linux
-          sh scryer/fetch.sh --platform container
-
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-
-      - name: Build the image
-        run: |
-          docker buildx build --load --build-arg "JOBS=$(nproc)" \
-            --build-context "ffsrc=$GITHUB_WORKSPACE" \
-            --build-context "recipe=$GITHUB_WORKSPACE/scryer" \
-            --build-context "linuxtc=$RUNNER_TEMP/toolchain" \
-            -f scryer/container/Dockerfile -t scryer-ffmpeg:ci scryer/container
-
-      - name: Check the image
-        run: |
-          run() {
-            docker run --rm --network none --read-only --cap-drop ALL \
-              --security-opt no-new-privileges --user 12345:12345 \
-              --tmpfs /tmp scryer-ffmpeg:ci "$@"
-          }
-          run -hide_banner -version
-          encoders=$(run -hide_banner -encoders)
-          echo "$encoders"
-          for e in libsvtav1 libaom-av1 libx265 libopus av1_vaapi hevc_vaapi \
-                   av1_qsv hevc_qsv av1_nvenc hevc_nvenc av1_vulkan hevc_vulkan; do
-            echo "$encoders" | grep -q " $e " || { echo "missing encoder $e" >&2; exit 1; }
-          done
-          if echo "$encoders" | grep -i 264; then
-            echo "the image has an H.264 encoder" >&2; exit 1
-          fi
-          # A software encode as an arbitrary user on a read-only root.
-          run -nostdin -hide_banner -v error \
-            -filter_complex "testsrc2=s=320x180:r=24:d=1,format=yuv420p" \
-            -c:v libsvtav1 -preset 10 -f matroska -y /tmp/out.mkv
-
-      - name: Package
-        run: |
-          mkdir out
-          docker save scryer-ffmpeg:ci | zstd -T0 -10 -o out/scryer-ffmpeg-image.tar.zst
-          (cd out && sha256sum scryer-ffmpeg-image.tar.zst > scryer-ffmpeg-image.tar.zst.sha256)
-          docker image inspect scryer-ffmpeg:ci --format '{{.Id}} {{.Size}}' | tee out/image.txt
+          sh scryer/release/stage.sh --target linux-${{ matrix.arch }} \
+            --binary "$RUNNER_TEMP/work/ffmpeg/ffmpeg" \
+            --configure "$RUNNER_TEMP/work/ffmpeg/scryer-configure.txt" \
+            --out "$RUNNER_TEMP/staged"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: scryer-ffmpeg-container-x86_64
-          path: out/
+          name: scryer-ffmpeg-staged-linux-${{ matrix.arch }}
+          path: ${{ runner.temp }}/staged/
           if-no-files-found: error

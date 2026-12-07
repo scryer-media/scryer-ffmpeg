@@ -9,7 +9,7 @@
 
 # --- Codec libraries, built static and linked into ffmpeg --------------------
 
-svtav1 https://gitlab.com/AOMediaCodec/SVT-AV1.git v4.3.0 e3d63405f9ba8219913a7276c2c47d10e5d022fe all AV1 software encoder (libsvtav1)
+svtav1 https://github.com/juliobbv-p/svt-av1-hdr.git v4.3.1 421c65909eeb3703d5e8a7fda21a38374dc7565d all AV1 software encoder (libsvtav1): SVT-AV1-HDR, the fork of SVT-AV1 with the psychovisual and HDR tuning that came out of SVT-AV1-PSY
 aom https://aomedia.googlesource.com/aom v3.15.3 b141d9c45db236335351c8a4b2a14b3ade27c937 all AV1 software encoder, the second choice after SVT-AV1 (libaom)
 x265 https://bitbucket.org/multicoreware/x265_git.git 4.2 e444744c03978c1fb4e037168967020cf2648427 all HEVC software encoder, 8, 10 and 12 bit in one library (libx265)
 opus https://github.com/xiph/opus.git v1.6.1 22244de5a79bd1d6d623c32e72bf1954b56235be all Opus encoder for the audio track (libopus)
@@ -52,9 +52,10 @@ mold https://github.com/rui314/mold.git v3.0.0 8de38c35a2df16a25f7ff87ac3ad07156
 
 # --- mold's Rust build, fetched by linux/toolchain.sh mold-vendor ------------
 # fetch.sh skips these (platform mold-vendor). mold-vendor downloads the Rust
-# release and fails unless its SHA-256 is the one in the commit column, then
-# runs cargo vendor --locked on mold's own Cargo.lock into
-# <src-dir>/mold-vendor. Every crates.io crate is the name, version and
+# release for the machine's architecture (rust on x86_64, rust-aarch64 on
+# aarch64; the same version) and fails unless its SHA-256 is the one in the
+# commit column, then runs cargo vendor --locked on mold's own Cargo.lock
+# into <src-dir>/mold-vendor. Every crates.io crate is the name, version and
 # SHA-256 that Cargo.lock, at the mold commit above, records, and Cargo
 # checks each one. The lock file pins mimalloc_rust by commit; that commit's
 # .gitmodules pins the two mimalloc submodules, which Cargo fetches with it.
@@ -64,6 +65,7 @@ mold https://github.com/rui314/mold.git v3.0.0 8de38c35a2df16a25f7ff87ac3ad07156
 # prefix or in any image. mimalloc_rust has no tag ("-").
 
 rust https://static.rust-lang.org/dist/rust-1.100.1-x86_64-unknown-linux-gnu.tar.xz 1.100.1 sha256:cf0d1dc00dbccc0bc63ec0bdb3da8bafe3e969cb3fbfa36dc5e6205467a50fea mold-vendor rustc, Cargo and the standard library that build mold: the official standalone release, pinned by its published SHA-256
+rust-aarch64 https://static.rust-lang.org/dist/rust-1.100.1-aarch64-unknown-linux-gnu.tar.xz 1.100.1 sha256:480fe52727ce7372f0b2597c24e462bb3f25d1dc534a05c3e003cf7254e69153 mold-vendor the same Rust release for aarch64, which builds mold there: the official standalone release, pinned by its published SHA-256
 mimalloc_rust https://github.com/rui314/mimalloc_rust - 3979460494f1cd1e7f936cb8e10f41e927c9f698 mold-vendor mold's allocator crates (mimalloc, libmimalloc-sys), a git dependency in mold's Cargo.lock. No tag; the URL is the one Cargo.lock names
 mimalloc-v2 https://github.com/microsoft/mimalloc v2.3.2 02a2f5df9d7d46d30263b83832eebeeab62dc5fe mold-vendor mimalloc C source, the submodule libmimalloc-sys/c_src/mimalloc/v2 of mimalloc_rust
 mimalloc-v3 https://github.com/microsoft/mimalloc v3.5.3 d4881d338125e1cb7c47ba4cfb398d6f7c0c8d45 mold-vendor mimalloc C source, the submodule libmimalloc-sys/c_src/mimalloc/v3 of mimalloc_rust; the one libmimalloc-sys builds by default

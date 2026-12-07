@@ -17,18 +17,21 @@
 #   gcc   C and C++ only. clang links its libstdc++, libgcc and C runtime
 #         start files; the plugin-api.h it installs builds LLVM's linker
 #         plugin.
-#   mold  the linker, for x86-64 only, built by Cargo offline from
-#         SRC/mold-vendor. Rust is unpacked from the checked tarball into the
-#         build tree and removed with it; nothing of it is installed. The new
-#         GCC compiles mold's C parts and links the executable.
+#   mold  the linker, for the machine's architecture only, built by Cargo
+#         offline from SRC/mold-vendor. Rust is unpacked from the checked
+#         tarball into the build tree and removed with it; nothing of it is
+#         installed. The new GCC compiles mold's C parts and links the
+#         executable.
 #   llvm  clang, the LLVMgold.so linker plugin mold loads for link-time
 #         optimisation, and llvm-ar, llvm-nm and llvm-ranlib, which index
-#         bitcode archive members. X86 only; release; no tests or docs. The
-#         programs link libstdc++ static; LLVMgold.so loads the new GCC's
-#         libstdc++.so.6 from PREFIX/lib64.
+#         bitcode archive members. The machine's architecture only; release;
+#         no tests or docs. The programs link libstdc++ static; LLVMgold.so
+#         loads the new GCC's libstdc++.so.6 from PREFIX/lib64.
 #
-# clang finds the new GCC through PREFIX/bin/x86_64-unknown-linux-gnu.cfg,
-# and builds non-PIE executables by default, as GCC does.
+# The toolchain builds for the machine it runs on: x86_64 or aarch64
+# (uname -m). clang finds the new GCC through PREFIX/bin/<triple>.cfg
+# (x86_64-unknown-linux-gnu.cfg or aarch64-unknown-linux-gnu.cfg), and builds
+# non-PIE executables by default, as GCC does.
 #
 # Sources come from fetch.sh --platform toolchain, and mold's crates and the
 # Rust release from mold-vendor (default .build/deps/src).
@@ -60,6 +63,29 @@ while [ $# -gt 0 ]; do
 done
 [ $# -gt 0 ] || set -- gcc mold llvm
 [ -n "$jobs" ] || jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
+
+# The machine's architecture: GCC's target triple, as its install folders
+# name it; clang's and Rust's triple; LLVM's target; the Rust release's line
+# in sources.txt; and mold's target feature.
+case "$(uname -m)" in
+    x86_64)
+        gcc_triple=x86_64-pc-linux-gnu
+        triple=x86_64-unknown-linux-gnu
+        llvm_target=X86
+        rust_pin=rust
+        mold_target=x86_64
+        ;;
+    aarch64)
+        gcc_triple=aarch64-unknown-linux-gnu
+        triple=aarch64-unknown-linux-gnu
+        llvm_target=AArch64
+        rust_pin=rust-aarch64
+        mold_target=arm64
+        ;;
+    *) echo "unsupported architecture: $(uname -m)" >&2; exit 2 ;;
+esac
+# Cargo's linker setting for that triple.
+cargo_linker=CARGO_TARGET_$(echo "$triple" | tr 'a-z-' 'A-Z_')_LINKER
 mkdir -p "$build_root"
 
 src_of() {
@@ -78,39 +104,36 @@ pin() {
 # The Rust release tarball, kept with the sources, and its check against the
 # SHA-256 sources.txt records in its commit column.
 rust_tarball() {
-    set -- $(pin rust)
+    set -- $(pin "$rust_pin")
     echo "$src_dir/${1##*/}"
 }
 check_rust() {
-    set -- $(pin rust)
+    set -- $(pin "$rust_pin")
     want=${3#sha256:}
     got=$(sha256sum "$(rust_tarball)" | cut -d' ' -f1)
     if [ "$got" != "$want" ]; then
-        echo "rust: $(rust_tarball) has sha256 $got, expected $want" >&2
+        echo "$rust_pin: $(rust_tarball) has sha256 $got, expected $want" >&2
         exit 1
     fi
 }
 
-# rustc, Cargo and the x86-64 standard library from the checked tarball,
+# rustc, Cargo and the machine's standard library from the checked tarball,
 # installed in DIR.
 install_rust() {
     check_rust
-    set -- "$1" $(pin rust)
+    set -- "$1" $(pin "$rust_pin")
     base=$(basename "$2" .tar.xz)
     rm -rf "$1" "$1.unpack"
     mkdir -p "$1.unpack"
     tar -xJf "$(rust_tarball)" -C "$1.unpack" "$base/install.sh" "$base/components" \
         "$base/rust-installer-version" "$base/rustc" "$base/cargo" \
-        "$base/rust-std-x86_64-unknown-linux-gnu"
+        "$base/rust-std-$triple"
     "$1.unpack/$base/install.sh" --prefix="$1" --disable-ldconfig \
-        --components=rustc,cargo,rust-std-x86_64-unknown-linux-gnu > /dev/null
+        --components=rustc,cargo,rust-std-$triple > /dev/null
     rm -rf "$1.unpack"
     "$1/bin/rustc" --version
     "$1/bin/cargo" --version
 }
-
-# GCC's target triple and major version, as its install folders name them.
-gcc_triple=x86_64-pc-linux-gnu
 
 build_gcc() {
     s=$(src_of gcc)
@@ -145,7 +168,7 @@ build_mold_vendor() {
     s=$(src_of mold)
     t=$(rust_tarball)
     if [ ! -f "$t" ]; then
-        set -- $(pin rust)
+        set -- $(pin "$rust_pin")
         curl -fsSL --proto '=https' --tlsv1.2 -o "$t.part" "$1"
         mv "$t.part" "$t"
     fi
@@ -183,12 +206,12 @@ build_mold() {
     printf '%s\n' '[source.crates-io]' 'replace-with = "vendored"' '' \
         "[source.\"git+$1?rev=$3\"]" "git = \"$1\"" "rev = \"$3\"" 'replace-with = "vendored"' '' \
         '[source.vendored]' "directory = \"$v\"" > "$b/config.toml"
-    CARGO_HOME="$b/cargo-home" RUSTC="$r/bin/rustc" CC="$prefix/bin/gcc" \
-        CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER="$prefix/bin/gcc" \
+    env CARGO_HOME="$b/cargo-home" RUSTC="$r/bin/rustc" CC="$prefix/bin/gcc" \
+        "$cargo_linker=$prefix/bin/gcc" \
         CARGO_PROFILE_RELEASE_STRIP=symbols \
         "$r/bin/cargo" build --release --locked --offline --config "$b/config.toml" \
         --manifest-path "$s/Cargo.toml" --target-dir "$b/target" -j "$jobs" \
-        -p mold-cli --no-default-features --features x86_64
+        -p mold-cli --no-default-features --features $mold_target
     # The layout mold's install-mold.sh makes, without the manual.
     mkdir -p "$prefix/bin" "$prefix/lib/mold" "$prefix/libexec/mold"
     install -m 755 "$b/target/release/mold" "$prefix/bin/mold"
@@ -214,8 +237,8 @@ build_llvm() {
         -DLLVM_USE_LINKER=mold \
         "-DCMAKE_EXE_LINKER_FLAGS=-static-libstdc++ -static-libgcc" \
         '-DCMAKE_INSTALL_RPATH=$ORIGIN/../lib64' \
-        -DLLVM_ENABLE_PROJECTS=clang -DLLVM_TARGETS_TO_BUILD=X86 \
-        -DLLVM_DEFAULT_TARGET_TRIPLE=x86_64-unknown-linux-gnu \
+        -DLLVM_ENABLE_PROJECTS=clang -DLLVM_TARGETS_TO_BUILD=$llvm_target \
+        -DLLVM_DEFAULT_TARGET_TRIPLE=$triple \
         "-DLLVM_BINUTILS_INCDIR=$gcc_dir/plugin/include" \
         -DLLVM_ENABLE_ASSERTIONS=OFF -DLLVM_ENABLE_BINDINGS=OFF \
         -DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_ZSTD=OFF -DLLVM_ENABLE_LIBXML2=OFF \
@@ -232,7 +255,7 @@ build_llvm() {
     rm -rf "$b"
     # clang and clang++ take the new GCC's runtime and C++ library.
     echo "--gcc-install-dir=<CFGDIR>/../lib/gcc/$gcc_triple/$major" \
-        > "$prefix/bin/x86_64-unknown-linux-gnu.cfg"
+        > "$prefix/bin/$triple.cfg"
 }
 
 for name in "$@"; do

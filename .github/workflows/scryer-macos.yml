@@ -1,0 +1,84 @@
+# Builds Scryer ffmpeg for macOS arm64 from the recipe in scryer/: one binary
+# with the codec libraries linked static, built with the runner's Xcode
+# toolchain, then smoke tested and staged for a release.
+#
+# Sources are fetched once by scryer/fetch.sh, which checks every pinned
+# commit.
+#
+# Run by hand only (workflow_dispatch): it is not part of pushes, pull
+# requests or the release for now.
+
+name: scryer macos
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scryer-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  standalone:
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Build tools
+        run: |
+          [ "$(uname -m)" = arm64 ]
+          for t in cc cmake ninja python3 pkg-config make; do
+            command -v "$t" >/dev/null || { echo "the runner has no $t" >&2; exit 1; }
+          done
+          cc --version
+          cmake --version | head -n 1
+          ninja --version
+
+      - name: Fetch pinned sources
+        run: sh scryer/fetch.sh --platform macos
+
+      - name: Build the libraries and ffmpeg
+        run: |
+          jobs=$(sysctl -n hw.ncpu)
+          sh scryer/deps.sh --platform macos --jobs "$jobs"
+          sh scryer/build.sh --platform macos --build-dir "$RUNNER_TEMP/ffmpeg" --jobs "$jobs"
+
+      - name: Check the linked libraries and the encoders
+        run: |
+          ff="$RUNNER_TEMP/ffmpeg/ffmpeg"
+          otool -L "$ff"
+          # Only the system's libraries and frameworks.
+          if otool -L "$ff" | tail -n +2 | awk '{ print $1 }' | grep -Ev '^(/usr/lib/|/System/Library/)'; then
+            echo "the binary needs a library that is not part of macOS" >&2; exit 1
+          fi
+          encoders=$("$ff" -hide_banner -encoders)
+          echo "$encoders"
+          for e in libsvtav1 libaom-av1 libx265 libopus hevc_videotoolbox; do
+            echo "$encoders" | grep -q " $e " || { echo "missing encoder $e" >&2; exit 1; }
+          done
+          if echo "$encoders" | grep -i 264; then
+            echo "the binary has an H.264 encoder" >&2; exit 1
+          fi
+
+      - name: Smoke test
+        run: sh scryer/smoke.sh "$RUNNER_TEMP/ffmpeg/ffmpeg" "$RUNNER_TEMP/smoke"
+
+      - name: Stage the release files
+        run: |
+          sh scryer/release/stage.sh --target macos-aarch64 \
+            --binary "$RUNNER_TEMP/ffmpeg/ffmpeg" \
+            --configure "$RUNNER_TEMP/ffmpeg/scryer-configure.txt" \
+            --out "$RUNNER_TEMP/staged"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scryer-ffmpeg-staged-macos-aarch64
+          path: ${{ runner.temp }}/staged/
+          if-no-files-found: error
