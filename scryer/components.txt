@@ -5,7 +5,7 @@
 #   <kind> <name> <platforms> <needs> <reason>
 #
 # kind       decoder, encoder, hwaccel, demuxer, muxer, parser, bsf, protocol,
-#            filter (the configure component kinds)
+#            filter, indev (the configure component kinds)
 # name       the configure component name, without its _<kind> suffix
 # platforms  all, or a comma-separated list of macos, linux, windows
 # needs      - when ffmpeg builds it alone; otherwise the external library
@@ -46,6 +46,11 @@ muxer segment      all - video segments cut at forced key frames (guard: -f segm
 
 filter color       all - probe encode source (-filter_complex color=...): one second of 512x512 black
 filter testsrc2    all - probe decode sample source (-filter_complex testsrc2=...)
+
+# --- Caption extraction: CEA-608/708 carried in the video stream -------------
+
+indev lavfi        all - -f lavfi -i 'movie=<input>[out+subcc]' exposes the captions as a subtitle stream
+filter movie       all - the source inside that lavfi graph; its subcc output carries the captions
 
 # --- Filters: guard FILTERS, plus what ffmpeg inserts or the probes use ------
 
