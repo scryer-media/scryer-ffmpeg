@@ -261,8 +261,12 @@ build_svtav1() {
     b="$build_root/svtav1"
     # SVT-AV1 writes its library to <source>/Bin unless told otherwise; keep
     # it in the build tree so the source stays untouched (and may be read-only).
+    # clang-cl needs one file's CPU option set for it (see the included file).
+    include=
+    [ "$platform" != windows ] ||
+        include="-DCMAKE_PROJECT_INCLUDE=$(native_path "$here/cmake/svtav1-clang-cl.cmake")"
     # shellcheck disable=SC2046
-    cmake -S "$s" -B "$b" $(cmake_common) \
+    cmake -S "$s" -B "$b" $(cmake_common) ${include:+"$include"} \
         -DBUILD_APPS=OFF -DBUILD_TESTING=OFF -DSVT_AV1_LTO=OFF \
         -DEXCLUDE_HASH=ON -DREPRODUCIBLE_BUILDS=ON "-DCMAKE_OUTPUT_DIRECTORY=$b/Bin"
     cmake --build "$b" -j "$jobs"
