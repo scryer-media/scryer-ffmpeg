@@ -29,6 +29,7 @@
 #include "libavutil/attributes.h"
 #include "libavutil/common.h"
 #include "libavutil/frame.h"
+#include "libavutil/hdr_dynamic_metadata.h"
 #include "libavutil/imgutils.h"
 #include "libavutil/base64.h"
 #include "libavutil/intreadwrite.h"
@@ -38,10 +39,12 @@
 #include "libavutil/pixdesc.h"
 #include "libavutil/avassert.h"
 
+#include "bytestream.h"
 #include "codec_internal.h"
 #include "dovi_rpu.h"
 #include "encode.h"
 #include "avcodec.h"
+#include "itut35.h"
 #include "profiles.h"
 
 typedef enum eos_status {
@@ -551,6 +554,55 @@ static av_cold int eb_enc_init(AVCodecContext *avctx)
     return alloc_buffer(&svt_enc->enc_params, svt_enc);
 }
 
+static int add_hdr_plus(AVCodecContext *avctx, EbBufferHeaderType *headerPtr,
+                        const AVFrame *frame)
+{
+    const AVFrameSideData *sd =
+        av_frame_get_side_data(frame, AV_FRAME_DATA_DYNAMIC_HDR_PLUS);
+    const AVDynamicHDRPlus *hdr_plus;
+    uint8_t *buf, *payload;
+    size_t payload_size, buf_size;
+    int ret;
+
+    if (!sd)
+        return 0;
+
+    hdr_plus = (const AVDynamicHDRPlus *)sd->data;
+    ret = av_dynamic_hdr_plus_to_t35(hdr_plus, NULL, &payload_size);
+    if (ret < 0) {
+        av_log(avctx, AV_LOG_ERROR, "Error finding the size of HDR10+\n");
+        return ret;
+    }
+
+    // Country code, provider code, provider oriented code and application
+    // identifier ahead of the payload, as in the "HDR10+ AV1 Metadata
+    // Handling Specification" v1.0.1, section 2.1.
+    buf_size = payload_size + 6;
+    buf = av_malloc(buf_size);
+    if (!buf)
+        return AVERROR(ENOMEM);
+
+    payload = buf;
+    bytestream_put_byte(&payload, ITU_T_T35_COUNTRY_CODE_US);
+    bytestream_put_be16(&payload, ITU_T_T35_PROVIDER_CODE_SAMSUNG);
+    bytestream_put_be16(&payload, 0x0001); // provider_oriented_code
+    bytestream_put_byte(&payload, 0x04);   // application_identifier
+
+    ret = av_dynamic_hdr_plus_to_t35(hdr_plus, &payload, &payload_size);
+    if (ret < 0) {
+        av_free(buf);
+        av_log(avctx, AV_LOG_ERROR, "Error encoding HDR10+ from side data\n");
+        return ret;
+    }
+
+    ret = svt_add_metadata(headerPtr, EB_AV1_METADATA_TYPE_ITUT_T35, buf, buf_size);
+    av_free(buf);
+    if (ret < 0)
+        return AVERROR(ENOMEM);
+
+    return 0;
+}
+
 static int eb_send_frame(AVCodecContext *avctx, const AVFrame *frame)
 {
     SvtContext           *svt_enc = avctx->priv_data;
@@ -613,6 +665,9 @@ static int eb_send_frame(AVCodecContext *avctx, const AVFrame *frame)
         return AVERROR_INVALIDDATA;
     }
 
+    ret = add_hdr_plus(avctx, headerPtr, frame);
+    if (ret < 0)
+        return ret;
 
     svt_ret = svt_av1_enc_send_picture(svt_enc->svt_handle, headerPtr);
     if (svt_ret != EB_ErrorNone)
