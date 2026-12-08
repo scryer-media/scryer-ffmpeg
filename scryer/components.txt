@@ -94,6 +94,30 @@ decoder mjpeg      all - Motion JPEG sources in AVI and MOV
 decoder prores     all - ProRes sources in MOV
 decoder dnxhd      all - DNxHD and DNxHR sources in MOV and MXF
 decoder ffv1       all - FFV1 archival sources in Matroska
+decoder vp6        all - VP6 sources in AVI
+decoder vp6f       all - VP6 sources in FLV
+decoder vp6a       all - VP6 sources with alpha in FLV
+decoder svq1       all - Sorenson Video 1 sources in MOV
+decoder svq3       all - Sorenson Video 3 sources in MOV
+decoder dvvideo    all - DV sources in AVI and MOV
+decoder mjpegb     all - Motion JPEG B sources in MOV
+decoder msmpeg4v2  all - MS-MPEG4 version 2 sources in AVI and ASF
+decoder msmpeg4v1  all - MS-MPEG4 version 1 sources in AVI and ASF
+decoder cinepak    all - Cinepak sources in AVI and MOV
+decoder indeo3     all - Indeo 3 sources in AVI and MOV
+decoder indeo4     all - Indeo 4 sources in AVI
+decoder indeo5     all - Indeo 5 sources in AVI
+decoder vp3        all - VP3 sources in AVI, MOV and Ogg
+decoder h261       all - H.261 sources in AVI and MOV
+decoder rv10       all - RealVideo 1 sources in Matroska
+decoder rv20       all - RealVideo G2 sources in Matroska
+decoder rv30       all - RealVideo 8 sources in Matroska
+decoder rv40       all - RealVideo 9 and 10 sources in Matroska
+decoder huffyuv    all - HuffYUV capture sources in AVI and Matroska
+decoder ffvhuff    all - FFmpeg HuffYUV capture sources in AVI and Matroska
+decoder utvideo    all - Ut Video capture sources in AVI and Matroska
+decoder vvc        all - VVC (H.266) sources in MP4, Matroska and MPEG-TS
+decoder cavs       all - AVS sources in broadcast MPEG-TS
 decoder rawvideo   all - uncompressed video in AVI, MOV and MXF
 decoder png        all - PNG cover pictures (attached pictures in MP4, MOV and Matroska)
 
@@ -127,6 +151,27 @@ decoder pcm_f32le  all - PCM float
 decoder pcm_u8     all - PCM 8-bit (AVI)
 decoder pcm_bluray all - Blu-ray LPCM in M2TS
 decoder pcm_dvd    all - DVD LPCM in VOB
+decoder cook       all - RealAudio Cooker in Matroska
+decoder ra_144     all - RealAudio 14.4 in Matroska
+decoder ra_288     all - RealAudio 28.8 in Matroska
+decoder sipr       all - RealAudio SIPR in Matroska
+decoder atrac3     all - RealAudio ATRAC3 in Matroska
+decoder adpcm_ms   all - Microsoft ADPCM in AVI
+decoder adpcm_ima_wav all - IMA ADPCM in AVI
+decoder adpcm_ima_qt all - IMA ADPCM in MOV
+decoder pcm_alaw   all - A-law PCM in AVI and MOV
+decoder pcm_mulaw  all - mu-law PCM in AVI and MOV
+decoder amrnb      all - AMR narrowband in 3GP
+decoder amrwb      all - AMR wideband in 3GP
+decoder speex      all - Speex in FLV and Ogg
+decoder nellymoser all - Nellymoser in FLV
+decoder qdm2       all - QDesign Music 2 in MOV
+decoder gsm_ms     all - Microsoft GSM in AVI
+decoder mp1float   all - MPEG-1 layer I
+decoder mp1        all - MPEG-1 layer I (fixed point)
+decoder tta        all - TTA in Matroska
+decoder wmalossless all - WMA Lossless in ASF
+decoder wmavoice   all - WMA Voice in ASF
 
 # --- Subtitle decoders: text tracks Matroska cannot hold, converted to SubRip -
 
@@ -146,6 +191,13 @@ parser mpeg4video  all - MPEG-4 part 2 in AVI
 parser h263        all - H.263
 parser mjpeg       all - Motion JPEG
 parser dnxhd       all - DNxHD
+parser vvc        all - VVC in TS
+parser cavsvideo  all - AVS in TS
+parser rv34       all - RealVideo 8, 9 and 10 in Matroska
+parser cook       all - RealAudio Cooker
+parser sipr       all - RealAudio SIPR
+parser vp3        all - VP3 in Ogg
+parser h261       all - H.261
 parser aac         all - AAC in TS
 parser aac_latm    all - AAC LATM in TS
 parser ac3         all - AC-3 and E-AC-3 in TS and PS
