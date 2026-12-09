@@ -231,6 +231,7 @@ encoder hevc_amf           windows amf AMF HEVC
 # --- Audio encoders -----------------------------------------------------------
 
 encoder libopus            all libopus the Opus track (probe SOFTWARE_AUDIO; the composer's -c libopus)
+encoder flac               all - Blu-ray LPCM kept lossless when a disc title is copied into Matroska (-c flac)
 
 # --- Subtitle encoders --------------------------------------------------------
 
