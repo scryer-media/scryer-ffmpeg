@@ -169,6 +169,17 @@ static int lcevc_flush_pictures(FFLCEVCContext *lcevc)
     return 0;
 }
 
+void ff_lcevc_flush(FFLCEVCContext *lcevc)
+{
+    if (!lcevc || lcevc->initialized != FF_LCEVCDEC_INIT)
+        return;
+
+    if (LCEVC_FlushDecoder(lcevc->decoder) != LCEVC_Success ||
+        LCEVC_SynchronizeDecoder(lcevc->decoder, 0) != LCEVC_Success ||
+        lcevc_flush_pictures(lcevc) < 0)
+        av_log(lcevc, AV_LOG_ERROR, "Failed to flush LCEVC decoder\n");
+}
+
 static int lcevc_send_frame(FFLCEVCFrame *frame_ctx, const AVFrame *in)
 {
     FFLCEVCContext *lcevc = frame_ctx->lcevc;
@@ -606,11 +617,12 @@ int ff_lcevc_alloc(FFLCEVCContext **plcevc, AVDictionary **options, int loglevel
 
     ret = av_opt_set_dict2(lcevc, options, 0);
     if (ret < 0)
-        return ret;
+        goto fail;
 
     if (t = av_dict_iterate(*options, NULL)) {
         av_log(NULL, AV_LOG_FATAL, "liblcevc-dec option %s not found.\n", t->key);
-        return AVERROR_OPTION_NOT_FOUND;
+        ret = AVERROR_OPTION_NOT_FOUND;
+        goto fail;
     }
 
     lcevc->frag = av_mallocz(sizeof(*lcevc->frag));

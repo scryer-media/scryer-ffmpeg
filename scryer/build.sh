@@ -234,6 +234,16 @@ cd "$build_dir"
 # Never nonfree.
 grep -q '^#define CONFIG_NONFREE 0' config.h || { echo "nonfree is enabled" >&2; exit 1; }
 
+# configure leaves out a component whose dependency it did not find, with a
+# warning at most: every component asked for has to be there.
+missing=
+for c in $components; do
+    kind=${c#--enable-}; name=${kind#*=}; kind=${kind%%=*}
+    macro=$(echo "CONFIG_${name}_${kind}" | tr '[:lower:]' '[:upper:]')
+    grep -q "^#define $macro 1\$" config_components.h || missing="$missing $kind=$name"
+done
+[ -z "$missing" ] || { echo "configure left out:$missing" >&2; exit 1; }
+
 [ "$configure_only" = 1 ] && exit 0
 
 if [ -z "$jobs" ]; then

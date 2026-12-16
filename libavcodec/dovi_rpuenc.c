@@ -646,6 +646,8 @@ int ff_dovi_rpu_generate(DOVIContext *s, const AVDOVIMetadata *metadata,
     const AVDOVIRpuDataHeader *hdr;
     const AVDOVIDataMapping *mapping;
     const AVDOVIColorMetadata *color;
+    AVDOVIRpuDataHeader hdr_bl;
+    AVDOVIDataMapping mapping_bl;
     int vdr_dm_metadata_present, vdr_rpu_id, use_prev_vdr_rpu, profile,
         buffer_size, rpu_size, pad, zero_run, dm_compression;
     int num_ext_blocks_v1, num_ext_blocks_v2, num_static, num_dynamic;
@@ -662,6 +664,24 @@ int ff_dovi_rpu_generate(DOVIContext *s, const AVDOVIMetadata *metadata,
     mapping = av_dovi_get_mapping(metadata);
     color = av_dovi_get_color(metadata);
     av_assert0(s->cfg.dv_profile);
+
+    if (!s->cfg.el_present_flag) {
+        /* Without an enhancement layer, the RPU must not ask for a residual,
+         * even if the source metadata (e.g. profile 7) carried one. */
+        if (!hdr->disable_residual_flag || hdr->el_spatial_resampling_filter_flag) {
+            memcpy(&hdr_bl, hdr, sizeof(hdr_bl));
+            hdr_bl.el_spatial_resampling_filter_flag = 0;
+            hdr_bl.disable_residual_flag = 1;
+            hdr = &hdr_bl;
+        }
+        if (mapping->nlq_method_idc != AV_DOVI_NLQ_NONE) {
+            memcpy(&mapping_bl, mapping, sizeof(mapping_bl));
+            mapping_bl.nlq_method_idc = AV_DOVI_NLQ_NONE;
+            memset(mapping_bl.nlq, 0, sizeof(mapping_bl.nlq));
+            memset(mapping_bl.nlq_pivots, 0, sizeof(mapping_bl.nlq_pivots));
+            mapping = &mapping_bl;
+        }
+    }
 
     if (!(flags & FF_DOVI_COMPRESS_RPU))
         dv_md_compression = AV_DOVI_COMPRESSION_NONE;

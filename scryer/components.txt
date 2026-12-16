@@ -61,11 +61,19 @@ filter aresample   all - guard aresample to 48 kHz for Opus; also the downmix be
 filter aformat     all - inserted by ffmpeg before every audio encoder
 filter format      all - inserted by ffmpeg before every video encoder; probe -vf format=nv12
 filter scale       all - pixel format conversion ffmpeg inserts when a source format differs from the encoder's
-filter pad         all - pads an odd 4:2:0 width or height to even for libx265, without resampling
+filter crop        all - crops an odd 4:2:0 width or height to even for libx265, without resampling
+filter setparams   all - writes the plan's colour description onto the frames the encoder takes, without converting them
 filter null        all - ffmpeg's default video graph when no -vf is given
 filter anull       all - ffmpeg's default audio graph when no -af is given
 filter hwupload    linux,windows - probe encodes upload software frames to VA-API, QSV and Vulkan devices
 filter hwdownload  all - the hardware decode probe requires frames to arrive on the device
+filter scale_vaapi linux vaapi 8-bit to 10-bit conversion on the device between VA-API decode and encode
+filter vpp_qsv     linux,windows libvpl the same for Quick Sync
+filter scale_cuda  linux,windows cuda_llvm the same for NVDEC and NVENC
+filter scale_d3d11 windows d3d11va the same for D3D11VA decode and AMF
+filter bwdif       all - deinterlacing
+filter pan         all - downmix with chosen channel gains
+filter loudnorm    all - loudness normalisation
 
 # --- Bitstream filters: guard BSFS -------------------------------------------
 
@@ -161,6 +169,13 @@ decoder adpcm_ima_wav all - IMA ADPCM in AVI
 decoder adpcm_ima_qt all - IMA ADPCM in MOV
 decoder pcm_alaw   all - A-law PCM in AVI and MOV
 decoder pcm_mulaw  all - mu-law PCM in AVI and MOV
+decoder pcm_s8     all - signed 8-bit PCM in MOV
+decoder pcm_s32be  all - 32-bit big-endian PCM in MOV and Matroska
+decoder pcm_s64le  all - 64-bit PCM in Matroska
+decoder pcm_f32be  all - 32-bit float big-endian PCM in MOV
+decoder pcm_f64le  all - 64-bit float PCM in MOV and Matroska
+decoder pcm_f64be  all - 64-bit float big-endian PCM in MOV
+decoder s302m      all - SMPTE 302M PCM in TS
 decoder amrnb      all - AMR narrowband in 3GP
 decoder amrwb      all - AMR wideband in 3GP
 decoder speex      all - Speex in FLV and Ogg
@@ -231,6 +246,8 @@ encoder hevc_amf           windows amf AMF HEVC
 # --- Audio encoders -----------------------------------------------------------
 
 encoder libopus            all libopus the Opus track (probe SOFTWARE_AUDIO; the composer's -c libopus)
+encoder flac               all - Blu-ray LPCM kept lossless when a disc title is copied into Matroska (-c flac)
+encoder aac                all - AAC audio track
 
 # --- Subtitle encoders --------------------------------------------------------
 

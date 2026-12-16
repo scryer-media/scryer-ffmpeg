@@ -65,10 +65,11 @@ size8() {
     done
 }
 
-# mkv_pcm OUT SECONDS: 5.1 at 44.1 kHz, a 490 Hz square wave on every
-# channel, one 100 ms block per cluster.
+# mkv_pcm OUT SECONDS [FROM UNTIL]: 5.1 at 44.1 kHz, a 490 Hz square wave on
+# every channel, one 100 ms block per cluster. Blocks from FROM ms up to
+# UNTIL ms are left out, which makes a gap.
 mkv_pcm() {
-    out=$1 secs=$2
+    out=$1 secs=$2 gap_from=${3:-0} gap_until=${4:-0}
     rate=44100 ch=6 block=4410 half=45
     # One period: 45 frames at +8000, 45 at -8000 (little endian).
     : > hi.bin; : > lo.bin
@@ -92,6 +93,9 @@ mkv_pcm() {
         t=0 ms=0
         while [ $t -lt $((secs * rate)) ]; do
             ms=$((t * 1000 / rate))
+            if [ $ms -ge "$gap_from" ] && [ $ms -lt "$gap_until" ]; then
+                t=$((t + block)); continue
+            fi
             # Cluster: Timecode (2 bytes) then one SimpleBlock.
             bytes 1f 43 b6 75; size8 $((4 + 1 + 8 + 4 + payload))
             bytes e7 82 $(printf '%02x %02x' $((ms >> 8)) $((ms & 255)))
@@ -194,6 +198,57 @@ if ffq -copyts -f matroska -i pcm51.mkv -map 0:a:0 \
         fail "opus: decoded ${ms} ms, expected about 6000"
 else
     fail "opus: $(tail -n 1 opus.err)"
+fi
+
+# --- One audio track copied and converted, with a gap --------------------------
+#
+# The converter runs ahead of a video encoder that holds its first packets
+# back, so the scheduler pauses it. It must wake it again while the same
+# track's copy is being read, or the whole run stops. Reading the source at a
+# steady rate makes the pause certain.
+
+if mkv_pcm gap.mkv 8 300 800 &&
+        ffq -filter_complex "testsrc2=s=320x180:r=24:d=8,format=yuv420p" -i gap.mkv -map 0:a:0 \
+            -c:v libx265 -preset ultrafast -x265-params log-level=error \
+            -c:a flac -f matroska gapped.mkv 2> gap.err; then
+    ffq -copyts -readrate 8 -f matroska -i gapped.mkv \
+        -map 0:v:0 -fps_mode passthrough -c:v libx265 -preset ultrafast \
+        -x265-params log-level=error:rc-lookahead=100 \
+        -avoid_negative_ts disabled -f matroska gap_video.mkv \
+        -map 0:a:0 -map 0:a:0 -c:a:0 copy \
+        -filter:a:1 aresample=sample_rate=48000:async=1:min_hard_comp=0.02 \
+        -c:a:1 libopus -ac:a:1 2 -b:a:1 160k \
+        -avoid_negative_ts disabled -f matroska gap_side.mka 2> gap.err &
+    pid=$! left=120
+    while [ $left -gt 0 ] && kill -0 $pid 2>/dev/null; do sleep 1; left=$((left - 1)); done
+    if kill -0 $pid 2>/dev/null; then
+        kill -9 $pid; wait $pid 2>/dev/null
+        fail "audio gap: the run stopped moving"
+    elif wait $pid; then
+        pass "audio gap: copied and converted"
+    else
+        fail "audio gap: $(tail -n 1 gap.err)"
+    fi
+else
+    fail "audio gap source: $(tail -n 1 gap.err)"
+fi
+
+# --- Filters and the AAC encoder ----------------------------------------------
+
+n=$(ffq -filter_complex "testsrc2=s=320x180:r=24:d=2,format=yuv420p,bwdif=mode=send_frame:deint=all" \
+        -c:v rawvideo -f matroska -progress pipe:1 /dev/null 2> bwdif.err | sed -n 's/^frame=//p' | tail -n 1)
+[ "$n" = 48 ] && pass "bwdif: $n frames" || fail "bwdif: ${n:-0} frames, expected 48: $(tail -n 1 bwdif.err)"
+
+if ffq -f matroska -i pcm51.mkv -map 0:a:0 \
+        -af "pan=stereo|FL=0.5*FL+0.5*FC|FR=0.5*FR+0.5*FC,loudnorm=I=-23:TP=-2:LRA=7,aresample=48000" \
+        -c:a aac -b:a 160k -f matroska aac.mka 2> aac.err; then
+    line=$("$ff" -nostdin -hide_banner -i aac.mka 2>&1 | grep 'Audio:')
+    case "$line" in
+        *"Audio: aac (LC), 48000 Hz, stereo"*) pass "aac: downmixed, normalised, 48000 Hz stereo" ;;
+        *) fail "aac: stream is '$line'" ;;
+    esac
+else
+    fail "aac: $(tail -n 1 aac.err)"
 fi
 
 echo "work dir: $work"

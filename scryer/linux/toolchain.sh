@@ -24,9 +24,10 @@
 #         executable.
 #   llvm  clang, the LLVMgold.so linker plugin mold loads for link-time
 #         optimisation, and llvm-ar, llvm-nm and llvm-ranlib, which index
-#         bitcode archive members. The machine's architecture only; release;
-#         no tests or docs. The programs link libstdc++ static; LLVMgold.so
-#         loads the new GCC's libstdc++.so.6 from PREFIX/lib64.
+#         bitcode archive members. The machine's architecture, and NVPTX,
+#         which compiles ffmpeg's CUDA filters; release; no tests or docs.
+#         The programs link libstdc++ static; LLVMgold.so loads the new
+#         GCC's libstdc++.so.6 from PREFIX/lib64.
 #
 # The toolchain builds for the machine it runs on: x86_64 or aarch64
 # (uname -m). clang finds the new GCC through PREFIX/bin/<triple>.cfg
@@ -237,7 +238,7 @@ build_llvm() {
         -DLLVM_USE_LINKER=mold \
         "-DCMAKE_EXE_LINKER_FLAGS=-static-libstdc++ -static-libgcc" \
         '-DCMAKE_INSTALL_RPATH=$ORIGIN/../lib64' \
-        -DLLVM_ENABLE_PROJECTS=clang -DLLVM_TARGETS_TO_BUILD=$llvm_target \
+        -DLLVM_ENABLE_PROJECTS=clang "-DLLVM_TARGETS_TO_BUILD=$llvm_target;NVPTX" \
         -DLLVM_DEFAULT_TARGET_TRIPLE=$triple \
         "-DLLVM_BINUTILS_INCDIR=$gcc_dir/plugin/include" \
         -DLLVM_ENABLE_ASSERTIONS=OFF -DLLVM_ENABLE_BINDINGS=OFF \

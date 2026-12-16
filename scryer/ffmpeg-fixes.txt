@@ -25,12 +25,6 @@
               tracks.
   fix:        set AVStream.id from TrackNumber (or TrackUID).
 
-[matroskadec] a piece with a subtitle track that holds no packets cannot be reopened
-  seen:       a Matroska file written with a subtitle track and zero packets
-              on it fails when FFmpeg opens it again as an input. (measured)
-  workaround: none yet; such a piece must not be produced.
-  fix:        accept a track with no blocks.
-
 [avidec] decoded times run one frame later than index times with B-frames
   seen:       on an AVI with B-frames, the times FFmpeg reports after decoding
               are one frame later than the times in the index. A cut or restart
@@ -40,13 +34,6 @@
               it so a caller can.
 
 # --- Muxers -------------------------------------------------------------------
-
-[matroskaenc] MP4 cover art copied as a stream becomes a one-frame video track
-  seen:       a cover picture in MOV/MP4 is exposed as an attached-picture
-              video stream; copied into Matroska it is written as a one-frame
-              MJPEG video track, not as an attachment. (measured)
-  workaround: none; the cover is not carried.
-  fix:        write an attached-picture stream as a Matroska attachment.
 
 [fftools] -attach needs the whole attachment as a file
   seen:       `-attach` reads a complete file from disk; there is no way to
@@ -88,23 +75,14 @@
 
 # --- Encoders and HDR ---------------------------------------------------------
 
-[fftools] -color_primaries and -color_trc output options have no effect
-  seen:       ffmpeg_enc.c copies the primaries and transfer characteristics
-              from the decoded frame; only the colorspace and range pass
-              through the filter graph, and the setparams filter is not in
-              this build. (read)
-  workaround: none needed while a real source's values are carried through;
-              an override is not possible.
-  fix:        honour the options, or add `filter setparams`.
-
-[hwenc] hardware encoders drop mastering display and content light metadata
-  seen:       hardware encoder wrappers do not all write the mastering display
-              and content light level from frame side data. libx265 and
-              libsvtav1 carry both; libaom carries them in the Matroska track
-              only. (measured) NVENC's own path writes them with the pinned
-              headers. (read, not run)
-  workaround: none.
-  fix:        write both from side data in each hardware encoder wrapper.
+[libaom] mastering display and content light metadata is in the container only
+  seen:       libaom's output carries the mastering display and content light
+              level in the Matroska track, not in the AV1 stream. libx265,
+              libsvtav1 and hevc_videotoolbox write both into the stream.
+              (measured) The NVENC, VA-API, Quick Sync, AMF and Vulkan
+              wrappers read both from the frames. (read, not run)
+  workaround: the Matroska track carries them.
+  fix:        write both as metadata OBUs from the wrapper.
 
 [hdr10plus] dynamic metadata is not carried through a hardware re-encode
   seen:       HDR10+ (ST 2094-40) metadata on the source is written by
@@ -117,8 +95,8 @@
 [libx265] odd width or height fails in 4:2:0
   seen:       x265 refuses a 4:2:0 picture with an odd width or height.
               SVT-AV1 and VideoToolbox accept it. (measured)
-  workaround: the pad filter makes the picture even before the encoder
-              (`pad=ceil(iw/2)*2:ceil(ih/2)*2`). (measured)
+  workaround: the crop filter makes the picture even before the encoder
+              (`crop=w=floor(iw/2)*2:h=floor(ih/2)*2:x=0:y=0`). (measured)
   fix:        pad or crop to even dimensions in the wrapper, as other encoders
               do.
 

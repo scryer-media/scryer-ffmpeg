@@ -1322,7 +1322,8 @@ static void unchoke_downstream(Scheduler *sch, SchedulerNode *dst)
     case SCH_NODE_TYPE_DEC:
         dec = &sch->dec[dst->idx];
         for (int i = 0; i < dec->nb_outputs; i++)
-            unchoke_downstream(sch, dec->outputs[i].dst);
+            for (int j = 0; j < dec->outputs[i].nb_dst; j++)
+                unchoke_downstream(sch, &dec->outputs[i].dst[j]);
         break;
     case SCH_NODE_TYPE_ENC:
         enc = &sch->enc[dst->idx];
@@ -1362,7 +1363,8 @@ static void unchoke_for_stream(Scheduler *sch, SchedulerNode src, int flags)
             if (flags & UNCHOKE_DEMUX) {
                 demux->waiter.choked_next = 0;
                 for (int i = 0; i < demux->nb_streams; i++)
-                    unchoke_downstream(sch, demux->streams[i].dst);
+                    for (int j = 0; j < demux->streams[i].nb_dst; j++)
+                        unchoke_downstream(sch, &demux->streams[i].dst[j]);
             }
             return;
         case SCH_NODE_TYPE_DEC:
