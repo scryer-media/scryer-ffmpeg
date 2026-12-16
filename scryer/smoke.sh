@@ -233,5 +233,23 @@ else
     fail "audio gap source: $(tail -n 1 gap.err)"
 fi
 
+# --- Filters and the AAC encoder ----------------------------------------------
+
+n=$(ffq -filter_complex "testsrc2=s=320x180:r=24:d=2,format=yuv420p,bwdif=mode=send_frame:deint=all" \
+        -c:v rawvideo -f matroska -progress pipe:1 /dev/null 2> bwdif.err | sed -n 's/^frame=//p' | tail -n 1)
+[ "$n" = 48 ] && pass "bwdif: $n frames" || fail "bwdif: ${n:-0} frames, expected 48: $(tail -n 1 bwdif.err)"
+
+if ffq -f matroska -i pcm51.mkv -map 0:a:0 \
+        -af "pan=stereo|FL=0.5*FL+0.5*FC|FR=0.5*FR+0.5*FC,loudnorm=I=-23:TP=-2:LRA=7,aresample=48000" \
+        -c:a aac -b:a 160k -f matroska aac.mka 2> aac.err; then
+    line=$("$ff" -nostdin -hide_banner -i aac.mka 2>&1 | grep 'Audio:')
+    case "$line" in
+        *"Audio: aac (LC), 48000 Hz, stereo"*) pass "aac: downmixed, normalised, 48000 Hz stereo" ;;
+        *) fail "aac: stream is '$line'" ;;
+    esac
+else
+    fail "aac: $(tail -n 1 aac.err)"
+fi
+
 echo "work dir: $work"
 exit $failed
