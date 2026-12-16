@@ -1828,6 +1828,15 @@ static int FUNC(pps) (CodedBitstreamContext *ctx, RWContext *rw,
         se(pps_scaling_win_bottom_offset,
            -current->pps_pic_height_in_luma_samples * 15 / sub_height_c,
            current->pps_pic_height_in_luma_samples / sub_height_c);
+        if (sub_width_c *
+            (current->pps_scaling_win_left_offset +
+             current->pps_scaling_win_right_offset) >=
+            current->pps_pic_width_in_luma_samples ||
+            sub_height_c *
+            (current->pps_scaling_win_top_offset +
+             current->pps_scaling_win_bottom_offset) >=
+            current->pps_pic_height_in_luma_samples)
+            return AVERROR_INVALIDDATA;
     } else {
         infer(pps_scaling_win_left_offset, current->pps_conf_win_left_offset);
         infer(pps_scaling_win_right_offset, current->pps_conf_win_right_offset);
@@ -2310,6 +2319,12 @@ static int FUNC(pps) (CodedBitstreamContext *ctx, RWContext *rw,
         CHECK(FUNC(extension_data) (ctx, rw, &current->extension_data));
 
     CHECK(FUNC(rbsp_trailing_bits) (ctx, rw));
+
+    if (h266->ph &&
+        h266->ph->ph_pic_parameter_set_id == current->pps_pic_parameter_set_id) {
+        av_refstruct_unref(&h266->ph_ref);
+        h266->ph = NULL;
+    }
     return 0;
 }
 
