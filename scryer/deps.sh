@@ -388,16 +388,22 @@ build_x264() {
     rm -rf "$b"
     mkdir -p "$b"
     cc=${CC:-cc} ar=${AR:-ar} ranlib=${RANLIB:-ranlib} host= flags="$CFLAGS_SECTIONS $CFLAGS_PATHS"
+    ldflags=${LDFLAGS:-}
     if [ "$platform" = windows ]; then
-        cc=clang ar=llvm-ar ranlib=llvm-ranlib host=--host=x86_64-w64-mingw32
+        # configure links its test programs; lld-link is the linker the
+        # toolchain ships, and `link` in a POSIX shell is not a linker.
+        cc=clang ar=llvm-ar ranlib=llvm-ranlib host=--host=x86_64-w64-mingw32 ldflags=-fuse-ld=lld
         flags="-ffunction-sections -fdata-sections -fms-runtime-lib=static"
         flags="$flags -ffile-prefix-map=$(native_path "$src_dir")/= -ffile-prefix-map=$(native_path "$build_root")/="
     fi
-    (cd "$b" && CC=$cc AR=$ar RANLIB=$ranlib CFLAGS=$flags bash "$s/configure" \
+    (cd "$b" && CC=$cc AR=$ar RANLIB=$ranlib CFLAGS=$flags LDFLAGS=$ldflags bash "$s/configure" \
         "--prefix=$prefix" "--libdir=$prefix/lib" $host \
         --enable-static --enable-pic --disable-cli --disable-opencl --disable-bashcompletion \
         --disable-avs --disable-lavf --disable-swscale --disable-ffms --disable-gpac --disable-lsmash \
-        --bit-depth=all --chroma-format=all)
+        --bit-depth=all --chroma-format=all) || {
+        [ ! -f "$b/config.log" ] || tail -n 60 "$b/config.log" >&2
+        return 1
+    }
     make -C "$b" -j "$jobs" lib-static
     make -C "$b" install-lib-static
     [ "$platform" != windows ] || cp "$prefix/lib/libx264.a" "$prefix/lib/x264.lib"
