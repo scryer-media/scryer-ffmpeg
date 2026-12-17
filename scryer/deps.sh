@@ -8,7 +8,7 @@
 # NAME is one of the libraries below; by default every one the platform
 # needs:
 #
-#   macos    svtav1 aom x265 opus dav1d
+#   macos    svtav1 aom x265 x264 opus dav1d zimg
 #   linux    the same, plus zlib nvcodec vulkan_headers libdrm libva libvpl
 #   windows  the same, plus zlib nvcodec vulkan_headers amf libvpl
 #
@@ -22,7 +22,7 @@
 # RUNPATH of PREFIX/lib so no loader configuration is needed where it runs:
 #
 #   container  zlib nvcodec vulkan_headers libdrm_shared libva libvpl
-#              svtav1 aom x265 opus dav1d gmmlib media_driver vpl_gpu_rt
+#              svtav1 aom x265 x264 opus dav1d zimg gmmlib media_driver vpl_gpu_rt
 #              directx_headers mesa vulkan_loader
 #
 # The static standalone builds never take these paths. The libraries built
@@ -82,16 +82,16 @@ export SCRYER_DEPS_CONTAINER
 if [ "$container" = 1 ]; then
     [ "$platform" = linux ] || { echo "--container builds for linux only" >&2; exit 2; }
     [ $# -gt 0 ] || set -- zlib nvcodec vulkan_headers libdrm_shared libva libvpl \
-        svtav1 aom x265 opus dav1d gmmlib media_driver vpl_gpu_rt directx_headers mesa \
+        svtav1 aom x265 x264 opus dav1d zimg gmmlib media_driver vpl_gpu_rt directx_headers mesa \
         vulkan_loader
 fi
 defaults=0
 if [ $# -eq 0 ]; then
     defaults=1
     case "$platform" in
-        macos) set -- svtav1 aom x265 opus dav1d ;;
-        linux) set -- zlib nvcodec vulkan_headers libdrm libva libvpl svtav1 aom x265 opus dav1d ;;
-        windows) set -- zlib nvcodec vulkan_headers amf libvpl svtav1 aom x265 opus dav1d ;;
+        macos) set -- svtav1 aom x265 x264 opus dav1d zimg ;;
+        linux) set -- zlib nvcodec vulkan_headers libdrm libva libvpl svtav1 aom x265 x264 opus dav1d zimg ;;
+        windows) set -- zlib nvcodec vulkan_headers amf libvpl svtav1 aom x265 x264 opus dav1d zimg ;;
         *) echo "unknown platform: $platform" >&2; exit 2 ;;
     esac
 fi
@@ -245,7 +245,7 @@ need() {
     command -v "$1" >/dev/null 2>&1 || { echo "$2: needs $1, which is not installed" >&2; return 1; }
 }
 
-# x86 assembly in SVT-AV1, aom and x265 needs nasm; Arm builds do not.
+# x86 assembly in SVT-AV1, aom, x265 and x264 needs nasm; Arm builds do not.
 need_asm() {
     case "$(uname -m)" in
         x86_64|amd64|i?86) need nasm "$1" ;;
@@ -371,6 +371,70 @@ build_x265() {
         sed "s/^Libs.private:.*/& $private/" "$prefix/lib/pkgconfig/x265.pc" > "$prefix/lib/pkgconfig/x265.pc.tmp"
         mv "$prefix/lib/pkgconfig/x265.pc.tmp" "$prefix/lib/pkgconfig/x265.pc"
     fi
+}
+
+# x264: 8 and 10 bit in one library; no command line tool, OpenCL or input
+# libraries. Its configure is its own script (bash), not autotools, and
+# takes the compiler, flags and archive tools from the environment. On
+# Windows it is compiled with clang's gcc-style driver for the MSVC ABI, as
+# ffmpeg is (build.conf WINDOWS_TOOLCHAIN), not clang-cl, which x264's
+# configure does not know; the archive is then x264.lib for ffmpeg's -lx264.
+# Without link-time optimisation: compiled to bitcode, the library crashes
+# in its first encode (seen with clang's thin LTO on macOS arm64).
+build_x264() {
+    need bash x264 && need make x264 && need_asm x264 || return 1
+    s=$(src_of x264) || return 1
+    b="$build_root/x264"
+    rm -rf "$b"
+    mkdir -p "$b"
+    cc=${CC:-cc} ar=${AR:-ar} ranlib=${RANLIB:-ranlib} host= flags="$CFLAGS_SECTIONS $CFLAGS_PATHS"
+    ldflags=${LDFLAGS:-}
+    if [ "$platform" = windows ]; then
+        # configure links its test programs. It adds GNU ld options for a
+        # Windows host (-Wl,--image-base,<address> and others) that lld-link
+        # does not take: it reads the address as an input file. The wrapper
+        # drops them; nothing but those test programs is linked here.
+        cc="$b/cc"
+        cat > "$cc" <<'WRAP'
+#!/bin/sh
+for a do
+    shift
+    case "$a" in
+        -Wl,--*) ;;
+        *) set -- "$@" "$a" ;;
+    esac
+done
+exec clang "$@"
+WRAP
+        chmod +x "$cc"
+        ar=llvm-ar ranlib=llvm-ranlib host=--host=x86_64-w64-mingw32 ldflags=-fuse-ld=lld
+        flags="-ffunction-sections -fdata-sections -fms-runtime-lib=static"
+        flags="$flags -ffile-prefix-map=$(native_path "$src_dir")/= -ffile-prefix-map=$(native_path "$build_root")/="
+    fi
+    (cd "$b" && CC=$cc AR=$ar RANLIB=$ranlib CFLAGS=$flags LDFLAGS=$ldflags bash "$s/configure" \
+        "--prefix=$prefix" "--libdir=$prefix/lib" $host \
+        --enable-static --enable-pic --disable-cli --disable-opencl --disable-bashcompletion \
+        --disable-avs --disable-lavf --disable-swscale --disable-ffms --disable-gpac --disable-lsmash \
+        --bit-depth=all --chroma-format=all) || {
+        [ ! -f "$b/config.log" ] || tail -n 60 "$b/config.log" >&2
+        return 1
+    }
+    make -C "$b" -j "$jobs" lib-static
+    make -C "$b" install-lib-static
+    [ "$platform" != windows ] || cp "$prefix/lib/libx264.a" "$prefix/lib/x264.lib"
+}
+
+# zimg: the library behind the zscale filter. Built by scryer/cmake/zimg, a
+# CMake project over zimg's sources, in place of its autotools build.
+build_zimg() {
+    need cmake zimg && need ninja zimg || return 1
+    s=$(src_of zimg) || return 1
+    b="$build_root/zimg"
+    # shellcheck disable=SC2046
+    cmake -S "$here/cmake/zimg" -B "$b" $(cmake_common) "-DZIMG_SOURCE=$(native_path "$s")"
+    cmake --build "$b" -j "$jobs"
+    cmake --install "$b"
+    static_cxx_pc "$prefix/lib/pkgconfig/zimg.pc"
 }
 
 build_opus() {
@@ -560,9 +624,9 @@ build_gmmlib() {
     cmake --install "$b"
 }
 
-# Intel's iHD VA-API driver, installed in libva's driver folder. No H.264
-# encoder of any kind, so AVC encode (VME and VDEnc) is left out; no C for
-# Media runtime (cmrtlib), which ffmpeg does not use.
+# Intel's iHD VA-API driver, installed in libva's driver folder, with its
+# encoders (HEVC, AV1 and H.264, VME and VDEnc); no C for Media runtime
+# (cmrtlib), which ffmpeg does not use.
 build_media_driver() {
     need_container media_driver && need cmake media_driver && need ninja media_driver || return 1
     system_toolchain
@@ -571,18 +635,17 @@ build_media_driver() {
     # shellcheck disable=SC2046
     cmake -S "$s" -B "$b" $(cmake_shared) \
         -DBUILD_CMRTLIB=OFF -DMEDIA_BUILD_FATAL_WARNINGS=OFF -DINSTALL_DRIVER_SYSCONF=OFF \
-        -DAVC_Encode_VME_Supported=no -DAVC_Encode_VDEnc_Supported=no \
         "-DLIBVA_DRIVERS_PATH=$prefix/lib/dri"
     cmake --build "$b" -j "$jobs"
     cmake --install "$b"
 }
 
 # Intel's Quick Sync GPU runtime (libmfx-gen), which the libvpl dispatcher
-# in ffmpeg loads. No H.264 encoder, and so no MPEG-2 or VP9 encoder, both
-# built on the H.264 encoder's VA-API structures (ffmpeg enables neither as
-# a Quick Sync encoder); no OpenCL. The video processing library includes
-# the encoding tools' headers but reaches them only through the MPEG-2
-# encoder's target, so that include folder is passed directly.
+# in ffmpeg loads. Its HEVC, AV1 and H.264 encoders; no MVC, MPEG-2 or VP9
+# encoder (ffmpeg enables none of them as a Quick Sync encoder); no OpenCL.
+# The video processing library includes the encoding tools' headers but
+# reaches them only through the MPEG-2 encoder's target, so that include
+# folder is passed directly.
 build_vpl_gpu_rt() {
     need_container vpl_gpu_rt && need cmake vpl_gpu_rt && need ninja vpl_gpu_rt || return 1
     system_toolchain
@@ -592,7 +655,7 @@ build_vpl_gpu_rt() {
     CXXFLAGS="$CXXFLAGS -I$s/_studio/shared/enctools/include" cmake -S "$s" -B "$b" $(cmake_shared) \
         -DBUILD_TESTS=OFF -DBUILD_TOOLS=OFF -DBUILD_TUTORIALS=OFF -DENABLE_OPENCL=OFF \
         -DENABLE_ITT=OFF -DENABLE_TEXTLOG=OFF -DENABLE_STAT=OFF \
-        -DMFX_ENABLE_H264_VIDEO_ENCODE=OFF -DMFX_ENABLE_MVC_VIDEO_ENCODE=OFF \
+        -DMFX_ENABLE_MVC_VIDEO_ENCODE=OFF \
         -DMFX_ENABLE_MPEG2_VIDEO_ENCODE=OFF -DMFX_ENABLE_VP9_VIDEO_ENCODE=OFF
     cmake --build "$b" -j "$jobs"
     cmake --install "$b"
@@ -624,7 +687,7 @@ build_directx_headers() {
 # (container/stage.sh). d3d12 is video only. No X11, Wayland, GLX, GLES, zink
 # or software rasteriser, no shader cache (nothing written at run time), no
 # driconf XML, no tools. Video codecs: the decoders library sources hold,
-# and the HEVC and AV1 encoders; never H.264 encode.
+# and the HEVC, AV1 and H.264 encoders.
 #
 # d3d12 opens libd3d12.so and libdxcore.so by name at run time; under WSL2
 # they are the host's, in /usr/lib/wsl/lib, which the container engine
@@ -641,7 +704,7 @@ build_mesa() {
         --buildtype=release "--prefix=$prefix" --libdir=lib \
         -Dplatforms= -Dgallium-drivers=radeonsi,d3d12 -Dvulkan-drivers=amd \
         -Dgallium-va=enabled -Dva-libs-path="$prefix/lib/dri" \
-        -Dvideo-codecs=h264dec,h265dec,h265enc,av1dec,av1enc,vp9dec,mpeg12dec,vc1dec \
+        -Dvideo-codecs=h264dec,h264enc,h265dec,h265enc,av1dec,av1enc,vp9dec,mpeg12dec,vc1dec \
         -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Dglx=disabled -Degl=enabled \
         -Dgbm=disabled -Dglvnd=disabled \
         -Dllvm=disabled -Damd-use-llvm=false -Dgallium-rusticl=false -Dmicrosoft-clc=disabled \
@@ -684,7 +747,7 @@ fi
 status=0
 for name in "$@"; do
     case "$name" in
-        svtav1|aom|x265|opus|dav1d|zlib|nvcodec|vulkan_headers|amf|libdrm|libva|libvpl) ;;
+        svtav1|aom|x265|x264|opus|dav1d|zimg|zlib|nvcodec|vulkan_headers|amf|libdrm|libva|libvpl) ;;
         libdrm_shared|gmmlib|media_driver|vpl_gpu_rt|directx_headers|mesa|vulkan_loader) ;;
         *) echo "unknown library: $name" >&2; exit 2 ;;
     esac

@@ -110,13 +110,16 @@ jobs:
           fi
           encoders=$("$ff" -hide_banner -encoders | tr -d '\r')
           echo "$encoders"
-          for e in libsvtav1 libaom-av1 libx265 libopus av1_qsv hevc_qsv \
-                   av1_nvenc hevc_nvenc av1_amf hevc_amf; do
+          for e in libsvtav1 libaom-av1 libx265 libx264 libopus av1_qsv hevc_qsv h264_qsv \
+                   av1_nvenc hevc_nvenc h264_nvenc av1_amf hevc_amf h264_amf \
+                   av1_vulkan hevc_vulkan h264_vulkan; do
             echo "$encoders" | grep -q " $e " || { echo "missing encoder $e" >&2; exit 1; }
           done
-          if echo "$encoders" | grep -i 264; then
-            echo "the binary has an H.264 encoder" >&2; exit 1
-          fi
+          filters=$("$ff" -hide_banner -filters | tr -d '\r')
+          for f in zscale tonemap sidedata; do
+            echo "$filters" | grep -q " $f " || { echo "missing filter $f" >&2; exit 1; }
+          done
+          "$ff" -hide_banner -muxers | grep -q " mp4 " || { echo "missing muxer mp4" >&2; exit 1; }
 
       - name: Smoke test
         run: |

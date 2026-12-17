@@ -50,10 +50,10 @@ ff -encoders > "$work/encoders.txt" 2>&1
 for h in vaapi qsv cuda vulkan; do
     grep -qx "$h" "$work/hwaccels.txt" && pass "hwaccel $h listed" || fail "hwaccel $h missing"
 done
-for e in hevc_vaapi hevc_qsv av1_vaapi av1_qsv hevc_nvenc av1_nvenc hevc_vulkan av1_vulkan; do
+for e in hevc_vaapi hevc_qsv av1_vaapi av1_qsv hevc_nvenc av1_nvenc hevc_vulkan av1_vulkan \
+         h264_vaapi h264_qsv h264_nvenc h264_vulkan libx264; do
     grep -q " $e " "$work/encoders.txt" && pass "encoder $e listed" || fail "encoder $e missing"
 done
-if grep -Eq " (h264_[a-z]+|libx264|libopenh264) " "$work/encoders.txt"; then fail "an H.264 encoder is present"; else pass "no H.264 encoder"; fi
 
 va="-init_hw_device vaapi=va:$node"
 encode() {
@@ -72,6 +72,8 @@ encode() {
 }
 encode hevc_vaapi hevc_vaapi "$va -filter_hw_device va" "testsrc2=s=1280x720:r=24:d=4,format=nv12,hwupload"
 encode hevc_qsv hevc_qsv "$va -init_hw_device qsv=qs@va -filter_hw_device qs" "testsrc2=s=1280x720:r=24:d=4,format=nv12,hwupload=extra_hw_frames=64"
+encode h264_vaapi h264_vaapi "$va -filter_hw_device va" "testsrc2=s=1280x720:r=24:d=4,format=nv12,hwupload"
+encode h264_qsv h264_qsv "$va -init_hw_device qsv=qs@va -filter_hw_device qs" "testsrc2=s=1280x720:r=24:d=4,format=nv12,hwupload=extra_hw_frames=64"
 for enc in av1_vaapi av1_qsv; do
     dev="$va -filter_hw_device va"; graph="testsrc2=s=1280x720:r=24:d=4,format=nv12,hwupload"
     [ "$enc" = av1_qsv ] && dev="$va -init_hw_device qsv=qs@va -filter_hw_device qs" && graph="$graph=extra_hw_frames=64"

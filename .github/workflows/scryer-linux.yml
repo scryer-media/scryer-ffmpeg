@@ -241,9 +241,15 @@ jobs:
           sudo apt-get install -y --no-install-recommends libva2 libva-drm2
           ff="$RUNNER_TEMP/work/ffmpeg/ffmpeg"
           encoders=$("$ff" -hide_banner -encoders)
-          if echo "$encoders" | grep -i 264; then
-            echo "the binary has an H.264 encoder" >&2; exit 1
-          fi
+          for e in libsvtav1 libaom-av1 libx265 libx264 libopus hevc_vaapi h264_vaapi \
+                   hevc_nvenc h264_nvenc hevc_vulkan h264_vulkan; do
+            echo "$encoders" | grep -q " $e " || { echo "missing encoder $e" >&2; exit 1; }
+          done
+          filters=$("$ff" -hide_banner -filters)
+          for f in zscale tonemap sidedata; do
+            echo "$filters" | grep -q " $f " || { echo "missing filter $f" >&2; exit 1; }
+          done
+          "$ff" -hide_banner -muxers | grep -q " mp4 " || { echo "missing muxer mp4" >&2; exit 1; }
           sh scryer/smoke.sh "$ff" "$RUNNER_TEMP/smoke"
 
       - name: Package
