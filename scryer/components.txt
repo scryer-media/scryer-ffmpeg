@@ -79,9 +79,32 @@ filter zscale      all libzimg tone mapping to SDR: PQ or HLG to linear light, B
 filter tonemap     all - tone mapping to SDR: maps linear HDR light into the SDR range between the zscale steps
 filter sidedata    all - tone mapping to SDR: deletes the mastering display and content light side data the HDR frames carry, so the SDR stream does not state them
 
+# --- Expert arguments: an operator's own -vf, -af and -c:a --------------------
+# An Expert profile passes its filter chain and audio encoder to ffmpeg as
+# written, so the common ones are built in.
+
+filter fps         all - Expert -vf: frame rate conversion
+filter yadif       all - Expert -vf: deinterlacing
+filter pad         all - Expert -vf: padding to a frame size
+filter setsar      all - Expert -vf: sample aspect ratio
+filter setdar      all - Expert -vf: display aspect ratio
+filter setpts      all - Expert -vf: timestamp rewriting
+filter hqdn3d      all - Expert -vf: denoise
+filter unsharp     all - Expert -vf: sharpen
+filter eq          all - Expert -vf: brightness, contrast, saturation and gamma
+filter deband      all - Expert -vf: debanding
+filter volume      all - Expert -af: gain
+filter dynaudnorm  all - Expert -af: dynamic loudness normalisation
+filter acompressor all - Expert -af: dynamic range compression
+filter alimiter    all - Expert -af: peak limiting
+filter channelmap  all - Expert -af: channel remapping
+filter sine        all - the tone an Expert audio test encodes (-f lavfi -i sine=...)
+
 # --- Bitstream filters: guard BSFS -------------------------------------------
 
 bsf noise          all - guard -bsf noise=drop=... drops copied packets before a restart point
+bsf hevc_mp4toannexb all - a comparison's MP4 copy of HEVC whose parameter sets are only in the packets: gives the muxer the sets its header needs
+bsf h264_mp4toannexb all - the same for H.264
 
 # --- Video decoders: what library sources hold -------------------------------
 
@@ -259,6 +282,8 @@ encoder h264_amf           windows amf AMF H.264
 encoder libopus            all libopus the Opus track (probe SOFTWARE_AUDIO; the composer's -c libopus)
 encoder flac               all - Blu-ray LPCM kept lossless when a disc title is copied into Matroska (-c flac)
 encoder aac                all - AAC audio track
+encoder ac3                all - Expert -c:a ac3
+encoder eac3               all - Expert -c:a eac3
 
 # --- Subtitle encoders --------------------------------------------------------
 
