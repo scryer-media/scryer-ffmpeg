@@ -603,9 +603,9 @@ build_gmmlib() {
     cmake --install "$b"
 }
 
-# Intel's iHD VA-API driver, installed in libva's driver folder. No H.264
-# encoder of any kind, so AVC encode (VME and VDEnc) is left out; no C for
-# Media runtime (cmrtlib), which ffmpeg does not use.
+# Intel's iHD VA-API driver, installed in libva's driver folder, with its
+# encoders (HEVC, AV1 and H.264, VME and VDEnc); no C for Media runtime
+# (cmrtlib), which ffmpeg does not use.
 build_media_driver() {
     need_container media_driver && need cmake media_driver && need ninja media_driver || return 1
     system_toolchain
@@ -614,18 +614,17 @@ build_media_driver() {
     # shellcheck disable=SC2046
     cmake -S "$s" -B "$b" $(cmake_shared) \
         -DBUILD_CMRTLIB=OFF -DMEDIA_BUILD_FATAL_WARNINGS=OFF -DINSTALL_DRIVER_SYSCONF=OFF \
-        -DAVC_Encode_VME_Supported=no -DAVC_Encode_VDEnc_Supported=no \
         "-DLIBVA_DRIVERS_PATH=$prefix/lib/dri"
     cmake --build "$b" -j "$jobs"
     cmake --install "$b"
 }
 
 # Intel's Quick Sync GPU runtime (libmfx-gen), which the libvpl dispatcher
-# in ffmpeg loads. No H.264 encoder, and so no MPEG-2 or VP9 encoder, both
-# built on the H.264 encoder's VA-API structures (ffmpeg enables neither as
-# a Quick Sync encoder); no OpenCL. The video processing library includes
-# the encoding tools' headers but reaches them only through the MPEG-2
-# encoder's target, so that include folder is passed directly.
+# in ffmpeg loads. Its HEVC, AV1 and H.264 encoders; no MVC, MPEG-2 or VP9
+# encoder (ffmpeg enables none of them as a Quick Sync encoder); no OpenCL.
+# The video processing library includes the encoding tools' headers but
+# reaches them only through the MPEG-2 encoder's target, so that include
+# folder is passed directly.
 build_vpl_gpu_rt() {
     need_container vpl_gpu_rt && need cmake vpl_gpu_rt && need ninja vpl_gpu_rt || return 1
     system_toolchain
@@ -635,7 +634,7 @@ build_vpl_gpu_rt() {
     CXXFLAGS="$CXXFLAGS -I$s/_studio/shared/enctools/include" cmake -S "$s" -B "$b" $(cmake_shared) \
         -DBUILD_TESTS=OFF -DBUILD_TOOLS=OFF -DBUILD_TUTORIALS=OFF -DENABLE_OPENCL=OFF \
         -DENABLE_ITT=OFF -DENABLE_TEXTLOG=OFF -DENABLE_STAT=OFF \
-        -DMFX_ENABLE_H264_VIDEO_ENCODE=OFF -DMFX_ENABLE_MVC_VIDEO_ENCODE=OFF \
+        -DMFX_ENABLE_MVC_VIDEO_ENCODE=OFF \
         -DMFX_ENABLE_MPEG2_VIDEO_ENCODE=OFF -DMFX_ENABLE_VP9_VIDEO_ENCODE=OFF
     cmake --build "$b" -j "$jobs"
     cmake --install "$b"
@@ -667,7 +666,7 @@ build_directx_headers() {
 # (container/stage.sh). d3d12 is video only. No X11, Wayland, GLX, GLES, zink
 # or software rasteriser, no shader cache (nothing written at run time), no
 # driconf XML, no tools. Video codecs: the decoders library sources hold,
-# and the HEVC and AV1 encoders; never H.264 encode.
+# and the HEVC, AV1 and H.264 encoders.
 #
 # d3d12 opens libd3d12.so and libdxcore.so by name at run time; under WSL2
 # they are the host's, in /usr/lib/wsl/lib, which the container engine
@@ -684,7 +683,7 @@ build_mesa() {
         --buildtype=release "--prefix=$prefix" --libdir=lib \
         -Dplatforms= -Dgallium-drivers=radeonsi,d3d12 -Dvulkan-drivers=amd \
         -Dgallium-va=enabled -Dva-libs-path="$prefix/lib/dri" \
-        -Dvideo-codecs=h264dec,h265dec,h265enc,av1dec,av1enc,vp9dec,mpeg12dec,vc1dec \
+        -Dvideo-codecs=h264dec,h264enc,h265dec,h265enc,av1dec,av1enc,vp9dec,mpeg12dec,vc1dec \
         -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Dglx=disabled -Degl=enabled \
         -Dgbm=disabled -Dglvnd=disabled \
         -Dllvm=disabled -Damd-use-llvm=false -Dgallium-rusticl=false -Dmicrosoft-clc=disabled \
