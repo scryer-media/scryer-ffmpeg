@@ -9,8 +9,8 @@
 # cut points, pixel formats and the audio layout. One line per check; exits
 # non-zero if any check fails. WORK_DIR defaults to a new temporary folder.
 #
-# The build has no audio source filter and no PCM encoder, so the PCM source
-# is written by mkv_pcm below: a few fixed EBML elements around a square
+# The build has no PCM encoder, so the multichannel PCM source is written by
+# mkv_pcm below: a few fixed EBML elements around a square
 # wave, in plain sh and printf.
 
 set -u
@@ -292,6 +292,39 @@ if ffq -f matroska -i pcm51.mkv -map 0:a:0 \
 else
     fail "aac: $(tail -n 1 aac.err)"
 fi
+
+# --- Expert filters and audio encoders ------------------------------------------
+
+n=$(ffq -filter_complex "testsrc2=s=320x180:r=24:d=2,format=yuv420p,yadif,hqdn3d,unsharp,eq=contrast=1.1,deband,pad=336:192:8:6,setsar=1,setdar=7/4,setpts=PTS-STARTPTS,fps=12" \
+        -c:v rawvideo -f matroska -progress pipe:1 /dev/null 2> expertv.err | sed -n 's/^frame=//p' | tail -n 1)
+[ "$n" = 24 ] && pass "expert video filters: $n frames" || fail "expert video filters: ${n:-0} frames, expected 24: $(tail -n 1 expertv.err)"
+
+for enc in ac3 eac3; do
+    if ffq -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=2" \
+            -af "volume=0.8,dynaudnorm,acompressor,alimiter,channelmap=map=0:channel_layout=mono" \
+            -c:a "$enc" -b:a 96k -f matroska "expert-$enc.mka" 2> experta.err; then
+        line=$("$ff" -nostdin -hide_banner -i "expert-$enc.mka" 2>&1 | grep 'Audio:')
+        case "$line" in
+            *"Audio: $enc"*) pass "expert audio: sine through the filters to $enc" ;;
+            *) fail "expert audio $enc: stream is '$line'" ;;
+        esac
+    else
+        fail "expert audio $enc: $(tail -n 1 experta.err)"
+    fi
+done
+
+# --- Comparison copies: to MP4 through the Annex B filters -----------------------
+
+for pair in "libx265 hevc_mp4toannexb hvc1" "libx264 h264_mp4toannexb avc1"; do
+    set -- $pair
+    if ffq -filter_complex "testsrc2=s=320x180:r=24:d=2,format=yuv420p" -c:v "$1" -f matroska "cmp-$1.mkv" 2> cmp.err &&
+            ffq -f matroska -i "cmp-$1.mkv" -map 0:v:0 -c:v copy -bsf:v "$2" -tag:v "$3" -movflags +faststart -f mp4 "cmp-$1.mp4" 2> cmp.err; then
+        n=$(decoded_frames -f mov -i "cmp-$1.mp4")
+        [ "$n" = 48 ] && pass "comparison copy: $2 to MP4, $n frames" || fail "comparison copy $2: ${n:-0} frames, expected 48: $(tail -n 1 decode.err)"
+    else
+        fail "comparison copy $2: $(tail -n 1 cmp.err)"
+    fi
+done
 
 echo "work dir: $work"
 exit $failed
