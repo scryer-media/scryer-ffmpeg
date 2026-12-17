@@ -65,16 +65,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends b3sum zstd jq
-      - name: Install Syft
-        id: syft
-        uses: anchore/sbom-action/download-syft@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: scryer-ffmpeg-staged-*
           path: ${{ runner.temp }}/artifacts
       - name: Package and inventory each build
-        env:
-          SYFT: ${{ steps.syft.outputs.cmd }}
         shell: bash
         run: |
           set -euo pipefail
@@ -87,8 +82,10 @@ jobs:
           done
           sh scryer/release/package.sh --tag "$GITHUB_REF_NAME" --commit "$GITHUB_SHA" \
             --staged "$RUNNER_TEMP/staged" --out "$GITHUB_WORKSPACE/dist" "${args[@]}"
+          created=$(TZ=UTC git show -s --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd "$GITHUB_SHA")
           for target in "${targets[@]}"; do
-            "$SYFT" "dir:$RUNNER_TEMP/staged/$target" -o "spdx-json=dist/scryer-ffmpeg-$target.spdx.json"
+            sh scryer/release/sbom.sh --target "$target" --tag "$GITHUB_REF_NAME" --created "$created" \
+              --staged "$RUNNER_TEMP/staged/$target" --out "dist/scryer-ffmpeg-$target.spdx.json"
           done
       - name: Record SHA-256 subjects
         id: subjects
@@ -179,5 +176,6 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "Scryer ffmpeg ${GITHUB_REF_NAME#n}" \
-            --notes 'The signed manifest records the size, SHA-256 and BLAKE3 of each FFmpeg archive. Verify the download with gh attestation verify <archive> --repo scryer-media/scryer-ffmpeg.' \
+            --generate-notes \
+            --notes '`scryer-ffmpeg.json` records the size, SHA-256 and BLAKE3 of each FFmpeg archive. It is signed with Sigstore by the release workflow of this repository at this tag; the bundle is `scryer-ffmpeg.json.sigstore.json`. Verify the download with gh attestation verify <archive> --repo scryer-media/scryer-ffmpeg.' \
             dist/* provenance/scryer-ffmpeg-provenance.intoto.jsonl
