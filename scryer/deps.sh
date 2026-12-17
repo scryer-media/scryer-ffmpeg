@@ -390,9 +390,24 @@ build_x264() {
     cc=${CC:-cc} ar=${AR:-ar} ranlib=${RANLIB:-ranlib} host= flags="$CFLAGS_SECTIONS $CFLAGS_PATHS"
     ldflags=${LDFLAGS:-}
     if [ "$platform" = windows ]; then
-        # configure links its test programs; lld-link is the linker the
-        # toolchain ships, and `link` in a POSIX shell is not a linker.
-        cc=clang ar=llvm-ar ranlib=llvm-ranlib host=--host=x86_64-w64-mingw32 ldflags=-fuse-ld=lld
+        # configure links its test programs. It adds GNU ld options for a
+        # Windows host (-Wl,--image-base,<address> and others) that lld-link
+        # does not take: it reads the address as an input file. The wrapper
+        # drops them; nothing but those test programs is linked here.
+        cc="$b/cc"
+        cat > "$cc" <<'WRAP'
+#!/bin/sh
+for a do
+    shift
+    case "$a" in
+        -Wl,--*) ;;
+        *) set -- "$@" "$a" ;;
+    esac
+done
+exec clang "$@"
+WRAP
+        chmod +x "$cc"
+        ar=llvm-ar ranlib=llvm-ranlib host=--host=x86_64-w64-mingw32 ldflags=-fuse-ld=lld
         flags="-ffunction-sections -fdata-sections -fms-runtime-lib=static"
         flags="$flags -ffile-prefix-map=$(native_path "$src_dir")/= -ffile-prefix-map=$(native_path "$build_root")/="
     fi
