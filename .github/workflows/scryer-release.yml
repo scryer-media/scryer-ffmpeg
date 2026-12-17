@@ -1,19 +1,8 @@
 # Publishes a Scryer ffmpeg release for a version tag, n<base>-scryer.<n>.
 #
-# The platform workflows build, test and stage each binary from the tag. The
-# release job then:
-#
-#   - packages one archive per target and the manifest scryer-ffmpeg.json
-#     (scryer/release/package.sh), which names every archive with its size,
-#     BLAKE3 and SHA-256;
-#   - signs the manifest with Sigstore as this workflow at the tag, and checks
-#     the signature;
-#   - creates the GitHub release with the archives, the manifest and its
-#     bundle, scryer-ffmpeg.json.sigstore.json.
-#
-# A consumer trusts a release by verifying the manifest's bundle against this
-# repository, this workflow file and the tag's ref, then checking an
-# archive's BLAKE3 against the manifest.
+# Verify the signed tag before building. The final job verifies the SLSA
+# provenance of the packaged files and SPDX inventories before signing the
+# checksum list and the installer-compatible scryer-ffmpeg.json manifest.
 
 name: scryer release
 
@@ -29,86 +18,166 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  linux:
-    uses: ./.github/workflows/scryer-linux.yml
-  macos:
-    uses: ./.github/workflows/scryer-macos.yml
-  windows:
-    uses: ./.github/workflows/scryer-windows.yml
-
-  release:
-    needs: [linux, macos, windows]
+  trust:
+    name: Verify signed release tag
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
-    permissions:
-      contents: write
-      id-token: write
-    env:
-      TAG: ${{ github.ref_name }}
-      TARGETS: linux-x86_64 linux-aarch64 macos-aarch64 windows-x86_64
-      SIGNER: https://github.com/${{ github.repository }}/.github/workflows/scryer-release.yml@${{ github.ref }}
-      ISSUER: https://token.actions.githubusercontent.com
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.ref }}
           fetch-depth: 0
           persist-credentials: false
-
-      - name: The tag is a version tag on its release branch
+      - name: Check version, signer, commit and branch
+        shell: bash
         run: |
-          if ! printf '%s\n' "$TAG" | grep -Eq '^n[0-9]+(\.[0-9]+)*-scryer\.[0-9]+$'; then
-            echo "$TAG is not n<base>-scryer.<n>" >&2; exit 1
-          fi
-          base=${TAG#n}
-          branch="origin/scryer/${base%-scryer.*}"
-          if ! git merge-base --is-ancestor "$GITHUB_SHA" "$branch"; then
-            echo "$TAG ($GITHUB_SHA) is not on $branch" >&2; exit 1
-          fi
-          echo "VERSION=$base" >> "$GITHUB_ENV"
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          [[ "$tag" =~ ^n[0-9]+([.][0-9]+)*-scryer[.][0-9]+$ ]]
+          version="${tag#n}"
+          branch="origin/scryer/${version%-scryer.*}"
+          git merge-base --is-ancestor "$GITHUB_SHA" "$branch"
+          git show "$branch:.github/release-signing/allowed_signers" > "$RUNNER_TEMP/allowed_signers"
+          git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$RUNNER_TEMP/allowed_signers" verify-tag "$tag"
+          test "$(git rev-parse "refs/tags/$tag^{commit}")" = "$GITHUB_SHA"
+          test "$(git for-each-ref --format='%(tag)' "refs/tags/$tag")" = "$tag"
 
+  linux:
+    needs: trust
+    uses: ./.github/workflows/scryer-linux.yml
+  macos:
+    needs: trust
+    uses: ./.github/workflows/scryer-macos.yml
+  windows:
+    needs: trust
+    uses: ./.github/workflows/scryer-windows.yml
+
+  prepare:
+    needs: [linux, macos, windows]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    outputs:
+      subjects: ${{ steps.subjects.outputs.hashes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Packaging tools
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends b3sum zstd jq
-
-      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-        with:
-          cosign-release: v3.1.3
-
+      - name: Install Syft
+        id: syft
+        uses: anchore/sbom-action/download-syft@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: scryer-ffmpeg-staged-*
           path: ${{ runner.temp }}/artifacts
-
-      - name: Package
+      - name: Package and inventory each build
+        env:
+          SYFT: ${{ steps.syft.outputs.cmd }}
+        shell: bash
         run: |
+          set -euo pipefail
           mkdir "$RUNNER_TEMP/staged"
-          set --
-          for target in $TARGETS; do
+          targets=(linux-x86_64 linux-aarch64 macos-aarch64 windows-x86_64)
+          args=()
+          for target in "${targets[@]}"; do
             mv "$RUNNER_TEMP/artifacts/scryer-ffmpeg-staged-$target" "$RUNNER_TEMP/staged/$target"
-            set -- "$@" --target "$target"
+            args+=(--target "$target")
           done
-          sh scryer/release/package.sh --tag "$TAG" --commit "$GITHUB_SHA" \
-            --staged "$RUNNER_TEMP/staged" --out "$RUNNER_TEMP/release" "$@"
-          cat "$RUNNER_TEMP/release/scryer-ffmpeg.json"
-
-      - name: Sign the manifest
+          sh scryer/release/package.sh --tag "$GITHUB_REF_NAME" --commit "$GITHUB_SHA" \
+            --staged "$RUNNER_TEMP/staged" --out "$GITHUB_WORKSPACE/dist" "${args[@]}"
+          for target in "${targets[@]}"; do
+            "$SYFT" "dir:$RUNNER_TEMP/staged/$target" -o "spdx-json=dist/scryer-ffmpeg-$target.spdx.json"
+          done
+      - name: Record SHA-256 subjects
+        id: subjects
+        working-directory: dist
+        shell: bash
         run: |
-          cd "$RUNNER_TEMP/release"
-          cosign sign-blob --yes --bundle scryer-ffmpeg.json.sigstore.json scryer-ffmpeg.json
-          cosign verify-blob --bundle scryer-ffmpeg.json.sigstore.json \
-            --certificate-identity "$SIGNER" --certificate-oidc-issuer "$ISSUER" \
-            scryer-ffmpeg.json
+          set -euo pipefail
+          files=(*)
+          test "${#files[@]}" -eq 9
+          for file in "${files[@]}"; do test -s "$file"; done
+          sha256sum -- "${files[@]}" > scryer-ffmpeg-checksums.txt
+          sha256sum -- * > "$RUNNER_TEMP/subjects"
+          echo "hashes=$(base64 -w0 < "$RUNNER_TEMP/subjects")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ffmpeg-release
+          path: dist/*
+          if-no-files-found: error
 
-      - name: Create the release
+  provenance:
+    needs: prepare
+    permissions:
+      actions: read
+      contents: write
+      id-token: write
+    # The SLSA builder requires a versioned workflow ref.
+    uses: slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml@v2.1.0
+    with:
+      base64-subjects: ${{ needs.prepare.outputs.subjects }}
+      provenance-name: scryer-ffmpeg-provenance.intoto.jsonl
+
+  release:
+    needs: [prepare, provenance]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      attestations: write
+      id-token: write
+    env:
+      SIGNER: https://github.com/${{ github.repository }}/.github/workflows/scryer-release.yml@${{ github.ref }}
+      ISSUER: https://token.actions.githubusercontent.com
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ffmpeg-release
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: scryer-ffmpeg-provenance.intoto.jsonl
+          path: provenance
+      - uses: slsa-framework/slsa-verifier/actions/installer@ea584f4502babc6f60d9bc799dbbb13c1caa9ee6 # v2.7.1
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.3
+      - name: Verify every release input against the tag and signed provenance
+        working-directory: dist
+        shell: bash
+        env:
+          SUBJECTS: ${{ needs.prepare.outputs.subjects }}
+        run: |
+          set -euo pipefail
+          files=(*)
+          test "${#files[@]}" -eq 10
+          sha256sum -- "${files[@]}" | diff -u <(base64 -d <<< "$SUBJECTS") -
+          sha256sum --strict -c scryer-ffmpeg-checksums.txt
+          slsa-verifier verify-artifact "${files[@]}" \
+            --provenance-path ../provenance/scryer-ffmpeg-provenance.intoto.jsonl \
+            --source-uri "github.com/$GITHUB_REPOSITORY" --source-tag "$GITHUB_REF_NAME"
+      - name: Attest downloadable archives
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.tar.zst
+      - name: Sign and verify the manifest and checksums
+        working-directory: dist
+        shell: bash
+        run: |
+          set -euo pipefail
+          for file in scryer-ffmpeg.json scryer-ffmpeg-checksums.txt; do
+            cosign sign-blob --yes --bundle "$file.sigstore.json" "$file"
+            cosign verify-blob --bundle "$file.sigstore.json" \
+              --certificate-identity "$SIGNER" --certificate-oidc-issuer "$ISSUER" "$file"
+          done
+      - name: Create GitHub release for the verified tag
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          {
-            echo "Scryer ffmpeg $VERSION, from FFmpeg ${TAG%-scryer.*}."
-            echo
-            echo "\`scryer-ffmpeg.json\` names each archive with its BLAKE3 and SHA-256. It is signed with Sigstore by this repository's release workflow at this tag; the bundle is \`scryer-ffmpeg.json.sigstore.json\`."
-          } > "$RUNNER_TEMP/notes.md"
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "Scryer ffmpeg $VERSION" --notes-file "$RUNNER_TEMP/notes.md" \
-            "$RUNNER_TEMP"/release/*
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Scryer ffmpeg ${GITHUB_REF_NAME#n}" \
+            --notes 'The signed manifest records the size, SHA-256 and BLAKE3 of each FFmpeg archive. Verify the download with gh attestation verify <archive> --repo scryer-media/scryer-ffmpeg.' \
+            dist/* provenance/scryer-ffmpeg-provenance.intoto.jsonl
