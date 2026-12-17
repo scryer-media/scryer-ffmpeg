@@ -8,7 +8,7 @@
 # NAME is one of the libraries below; by default every one the platform
 # needs:
 #
-#   macos    svtav1 aom x265 opus dav1d
+#   macos    svtav1 aom x265 x264 opus dav1d zimg
 #   linux    the same, plus zlib nvcodec vulkan_headers libdrm libva libvpl
 #   windows  the same, plus zlib nvcodec vulkan_headers amf libvpl
 #
@@ -22,7 +22,7 @@
 # RUNPATH of PREFIX/lib so no loader configuration is needed where it runs:
 #
 #   container  zlib nvcodec vulkan_headers libdrm_shared libva libvpl
-#              svtav1 aom x265 opus dav1d gmmlib media_driver vpl_gpu_rt
+#              svtav1 aom x265 x264 opus dav1d zimg gmmlib media_driver vpl_gpu_rt
 #              directx_headers mesa vulkan_loader
 #
 # The static standalone builds never take these paths. The libraries built
@@ -82,16 +82,16 @@ export SCRYER_DEPS_CONTAINER
 if [ "$container" = 1 ]; then
     [ "$platform" = linux ] || { echo "--container builds for linux only" >&2; exit 2; }
     [ $# -gt 0 ] || set -- zlib nvcodec vulkan_headers libdrm_shared libva libvpl \
-        svtav1 aom x265 opus dav1d gmmlib media_driver vpl_gpu_rt directx_headers mesa \
+        svtav1 aom x265 x264 opus dav1d zimg gmmlib media_driver vpl_gpu_rt directx_headers mesa \
         vulkan_loader
 fi
 defaults=0
 if [ $# -eq 0 ]; then
     defaults=1
     case "$platform" in
-        macos) set -- svtav1 aom x265 opus dav1d ;;
-        linux) set -- zlib nvcodec vulkan_headers libdrm libva libvpl svtav1 aom x265 opus dav1d ;;
-        windows) set -- zlib nvcodec vulkan_headers amf libvpl svtav1 aom x265 opus dav1d ;;
+        macos) set -- svtav1 aom x265 x264 opus dav1d zimg ;;
+        linux) set -- zlib nvcodec vulkan_headers libdrm libva libvpl svtav1 aom x265 x264 opus dav1d zimg ;;
+        windows) set -- zlib nvcodec vulkan_headers amf libvpl svtav1 aom x265 x264 opus dav1d zimg ;;
         *) echo "unknown platform: $platform" >&2; exit 2 ;;
     esac
 fi
@@ -245,7 +245,7 @@ need() {
     command -v "$1" >/dev/null 2>&1 || { echo "$2: needs $1, which is not installed" >&2; return 1; }
 }
 
-# x86 assembly in SVT-AV1, aom and x265 needs nasm; Arm builds do not.
+# x86 assembly in SVT-AV1, aom, x265 and x264 needs nasm; Arm builds do not.
 need_asm() {
     case "$(uname -m)" in
         x86_64|amd64|i?86) need nasm "$1" ;;
@@ -371,6 +371,49 @@ build_x265() {
         sed "s/^Libs.private:.*/& $private/" "$prefix/lib/pkgconfig/x265.pc" > "$prefix/lib/pkgconfig/x265.pc.tmp"
         mv "$prefix/lib/pkgconfig/x265.pc.tmp" "$prefix/lib/pkgconfig/x265.pc"
     fi
+}
+
+# x264: 8 and 10 bit in one library; no command line tool, OpenCL or input
+# libraries. Its configure is its own script (bash), not autotools, and
+# takes the compiler, flags and archive tools from the environment. On
+# Windows it is compiled with clang's gcc-style driver for the MSVC ABI, as
+# ffmpeg is (build.conf WINDOWS_TOOLCHAIN), not clang-cl, which x264's
+# configure does not know; the archive is then x264.lib for ffmpeg's -lx264.
+# Without link-time optimisation: compiled to bitcode, the library crashes
+# in its first encode (seen with clang's thin LTO on macOS arm64).
+build_x264() {
+    need bash x264 && need make x264 && need_asm x264 || return 1
+    s=$(src_of x264) || return 1
+    b="$build_root/x264"
+    rm -rf "$b"
+    mkdir -p "$b"
+    cc=${CC:-cc} ar=${AR:-ar} ranlib=${RANLIB:-ranlib} host= flags="$CFLAGS_SECTIONS $CFLAGS_PATHS"
+    if [ "$platform" = windows ]; then
+        cc=clang ar=llvm-ar ranlib=llvm-ranlib host=--host=x86_64-w64-mingw32
+        flags="-ffunction-sections -fdata-sections -fms-runtime-lib=static"
+        flags="$flags -ffile-prefix-map=$(native_path "$src_dir")/= -ffile-prefix-map=$(native_path "$build_root")/="
+    fi
+    (cd "$b" && CC=$cc AR=$ar RANLIB=$ranlib CFLAGS=$flags bash "$s/configure" \
+        "--prefix=$prefix" "--libdir=$prefix/lib" $host \
+        --enable-static --enable-pic --disable-cli --disable-opencl --disable-bashcompletion \
+        --disable-avs --disable-lavf --disable-swscale --disable-ffms --disable-gpac --disable-lsmash \
+        --bit-depth=all --chroma-format=all)
+    make -C "$b" -j "$jobs" lib-static
+    make -C "$b" install-lib-static
+    [ "$platform" != windows ] || cp "$prefix/lib/libx264.a" "$prefix/lib/x264.lib"
+}
+
+# zimg: the library behind the zscale filter. Built by scryer/cmake/zimg, a
+# CMake project over zimg's sources, in place of its autotools build.
+build_zimg() {
+    need cmake zimg && need ninja zimg || return 1
+    s=$(src_of zimg) || return 1
+    b="$build_root/zimg"
+    # shellcheck disable=SC2046
+    cmake -S "$here/cmake/zimg" -B "$b" $(cmake_common) "-DZIMG_SOURCE=$(native_path "$s")"
+    cmake --build "$b" -j "$jobs"
+    cmake --install "$b"
+    static_cxx_pc "$prefix/lib/pkgconfig/zimg.pc"
 }
 
 build_opus() {
@@ -684,7 +727,7 @@ fi
 status=0
 for name in "$@"; do
     case "$name" in
-        svtav1|aom|x265|opus|dav1d|zlib|nvcodec|vulkan_headers|amf|libdrm|libva|libvpl) ;;
+        svtav1|aom|x265|x264|opus|dav1d|zimg|zlib|nvcodec|vulkan_headers|amf|libdrm|libva|libvpl) ;;
         libdrm_shared|gmmlib|media_driver|vpl_gpu_rt|directx_headers|mesa|vulkan_loader) ;;
         *) echo "unknown library: $name" >&2; exit 2 ;;
     esac

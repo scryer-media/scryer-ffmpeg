@@ -41,6 +41,7 @@ demuxer ffmetadata all - chapters handed to the join as a file (-f ffmetadata -i
 
 muxer matroska     all - every output is Matroska: the side stream and each video segment
 muxer segment      all - video segments cut at forced key frames (guard: -f segment, -segment_format matroska)
+muxer mp4          all - MP4 comparison clips of a source cut and its encode, which the comparison reads back through the mov demuxer
 
 # --- Probe sources: the worker's own capability probes (probe.rs) ------------
 
@@ -74,6 +75,8 @@ filter scale_d3d11 windows d3d11va the same for D3D11VA decode and AMF
 filter bwdif       all - deinterlacing
 filter pan         all - downmix with chosen channel gains
 filter loudnorm    all - loudness normalisation
+filter zscale      all libzimg tone mapping to SDR: PQ or HLG to linear light, BT.2020 to BT.709 primaries, back to BT.709 transfer and limited range
+filter tonemap     all - tone mapping to SDR: maps linear HDR light into the SDR range between the zscale steps
 
 # --- Bitstream filters: guard BSFS -------------------------------------------
 
@@ -231,17 +234,24 @@ encoder rawvideo           all - the hardware decode probe writes -c:v rawvideo 
 encoder libsvtav1          all libsvtav1 AV1 software encoder (probe SOFTWARE_VIDEO)
 encoder libaom_av1         all libaom AV1 software encoder (probe SOFTWARE_VIDEO, libaom-av1)
 encoder libx265            all libx265 HEVC software encoder (probe SOFTWARE_VIDEO)
+encoder libx264            all libx264 H.264 software encoder (probe SOFTWARE_VIDEO)
 encoder hevc_videotoolbox  macos - VideoToolbox HEVC
+encoder h264_videotoolbox  macos - VideoToolbox H.264
 encoder av1_nvenc          linux,windows nvenc NVENC AV1
 encoder hevc_nvenc         linux,windows nvenc NVENC HEVC
+encoder h264_nvenc         linux,windows nvenc NVENC H.264
 encoder av1_vaapi          linux vaapi VA-API AV1
 encoder hevc_vaapi         linux vaapi VA-API HEVC
+encoder h264_vaapi         linux vaapi VA-API H.264
 encoder av1_qsv            linux,windows libvpl Quick Sync AV1
 encoder hevc_qsv           linux,windows libvpl Quick Sync HEVC
+encoder h264_qsv           linux,windows libvpl Quick Sync H.264
 encoder av1_vulkan         linux,windows vulkan Vulkan video AV1
 encoder hevc_vulkan        linux,windows vulkan Vulkan video HEVC
+encoder h264_vulkan        linux,windows vulkan Vulkan video H.264
 encoder av1_amf            windows amf AMF AV1
 encoder hevc_amf           windows amf AMF HEVC
+encoder h264_amf           windows amf AMF H.264
 
 # --- Audio encoders -----------------------------------------------------------
 

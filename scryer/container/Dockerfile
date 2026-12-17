@@ -64,7 +64,7 @@ RUN --network=none --mount=type=bind,from=ffsrc,target=/ffsrc --mount=type=bind,
     --mount=type=bind,from=linuxtc,target=/opt/scryer-toolchain \
     nice -n 19 sh /ffsrc/scryer/deps.sh --container --src-dir /ffsrc/.build/deps/src \
         --prefix "$PREFIX" --build-root /build/deps --jobs "$JOBS" \
-        zlib nvcodec vulkan_headers svtav1 aom x265 opus dav1d
+        zlib nvcodec vulkan_headers svtav1 aom x265 x264 opus dav1d zimg
 RUN --network=none --mount=type=bind,from=ffsrc,target=/ffsrc --mount=type=bind,from=recipe,target=/ffsrc/scryer \
     --mount=type=bind,from=linuxtc,target=/opt/scryer-toolchain \
     nice -n 19 sh /ffsrc/scryer/deps.sh --container --src-dir /ffsrc/.build/deps/src \

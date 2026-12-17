@@ -3,9 +3,10 @@
 #
 #   scryer/fetch.sh [--src-dir DIR] [--platform macos|linux|windows|container|all] [NAME]...
 #
-# Clones each source at its tag (shallow, no submodules) into DIR/<name>,
-# default .build/deps/src, and fails unless the tree's commit is the
-# recorded one. An existing clone is checked, not fetched again. With names,
+# Clones each source at its tag (shallow, no submodules), or fetches its
+# commit alone when the tag is -, into DIR/<name>, default .build/deps/src,
+# and fails unless the tree's commit is the recorded one. An existing clone
+# is checked, not fetched again. With names,
 # only those; otherwise every source for the platform. container is the GPU
 # user space the container image adds to the linux set. Sources for platform
 # mold-vendor are never fetched here: linux/toolchain.sh mold-vendor fetches
@@ -44,7 +45,12 @@ grep -v '^[[:space:]]*\(#\|$\)' "$here/sources.txt" | while read -r name url tag
         case ",$plats," in *",$platform,"*) ;; *) continue ;; esac
     fi
     dir="$src_dir/$name"
-    if [ ! -d "$dir/.git" ]; then
+    if [ ! -d "$dir/.git" ] && [ "$tag" = - ]; then
+        # No tag: the one commit, fetched by its hash.
+        git init --quiet "$dir"
+        git -C "$dir" fetch --quiet --depth 1 --no-recurse-submodules "$url" "$commit"
+        git -C "$dir" -c advice.detachedHead=false checkout --quiet FETCH_HEAD
+    elif [ ! -d "$dir/.git" ]; then
         git -c advice.detachedHead=false clone --quiet --depth 1 --no-recurse-submodules --branch "$tag" "$url" "$dir"
     fi
     got=$(git -C "$dir" rev-parse HEAD)
