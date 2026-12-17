@@ -184,13 +184,15 @@ video_pass x264_10  libx264    h264 yuv420p10le  -pix_fmt yuv420p10le -forced-id
 
 # --- Tone mapping: a PQ BT.2020 source to SDR BT.709 H.264 in MP4 -------------
 #
-# The HDR source is the test pattern converted to PQ and BT.2020 by zscale
-# and tagged so; the SDR pass goes through linear light, tonemap and back to
-# BT.709, then to libx264 and the mp4 muxer, and is read back through the
-# mov demuxer.
+# The HDR source is the test pattern converted to PQ and BT.2020 by zscale,
+# tagged so, with HDR10 mastering display and content light metadata. The
+# SDR pass goes through linear light, tonemap and back to BT.709, deletes
+# that side data from the frames, then goes to libx264 and the mp4 muxer,
+# and is read back through the mov demuxer, which must find none of it.
 
 if ffq -filter_complex "testsrc2=s=640x360:r=24:d=4,zscale=tin=bt709:min=bt709:pin=bt709:rin=full:t=smpte2084:m=bt2020nc:p=bt2020:r=tv:npl=100,format=yuv420p10le" \
-        -c:v libx265 -preset ultrafast -x265-params log-level=error \
+        -c:v libx265 -preset ultrafast \
+        -x265-params "log-level=error:hdr10=1:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400" \
         -color_trc smpte2084 -colorspace bt2020nc -color_primaries bt2020 -color_range tv \
         -f matroska hdr.mkv 2> hdr.err; then
     case "$(video_line hdr.mkv)" in
@@ -198,7 +200,7 @@ if ffq -filter_complex "testsrc2=s=640x360:r=24:d=4,zscale=tin=bt709:min=bt709:p
         *) fail "hdr source: stream is '$(video_line hdr.mkv)'" ;;
     esac
     if ffq -i hdr.mkv -map 0:v:0 \
-            -vf "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p" \
+            -vf "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p,sidedata=mode=delete:type=MASTERING_DISPLAY_METADATA,sidedata=mode=delete:type=CONTENT_LIGHT_LEVEL" \
             -c:v libx264 -preset fast -crf 23 \
             -color_trc bt709 -colorspace bt709 -color_primaries bt709 -color_range tv \
             -f mp4 sdr.mp4 2> sdr.err; then
@@ -206,6 +208,11 @@ if ffq -filter_complex "testsrc2=s=640x360:r=24:d=4,zscale=tin=bt709:min=bt709:p
             *"Video: h264"*"yuv420p(tv, bt709"*) pass "tonemap: h264 yuv420p BT.709 in MP4" ;;
             *) fail "tonemap: stream is '$(video_line sdr.mp4)'" ;;
         esac
+        if "$ff" -nostdin -hide_banner -i sdr.mp4 2>&1 | grep -Eiq 'mastering display|content light'; then
+            fail "tonemap: the SDR stream still states HDR mastering display or content light"
+        else
+            pass "tonemap: no mastering display or content light side data"
+        fi
         n=$(decoded_frames -i sdr.mp4)
         [ "$n" = 96 ] && pass "tonemap: decoded 96 frames from MP4" || fail "tonemap: decoded $n frames, expected 96"
     else

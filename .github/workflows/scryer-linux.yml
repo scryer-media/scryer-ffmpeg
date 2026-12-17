@@ -246,7 +246,7 @@ jobs:
             echo "$encoders" | grep -q " $e " || { echo "missing encoder $e" >&2; exit 1; }
           done
           filters=$("$ff" -hide_banner -filters)
-          for f in zscale tonemap; do
+          for f in zscale tonemap sidedata; do
             echo "$filters" | grep -q " $f " || { echo "missing filter $f" >&2; exit 1; }
           done
           "$ff" -hide_banner -muxers | grep -q " mp4 " || { echo "missing muxer mp4" >&2; exit 1; }
