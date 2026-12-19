@@ -79,6 +79,15 @@ filter zscale      all libzimg tone mapping to SDR: PQ or HLG to linear light, B
 filter tonemap     all - tone mapping to SDR: maps linear HDR light into the SDR range between the zscale steps
 filter sidedata    all - tone mapping to SDR: deletes the mastering display and content light side data the HDR frames carry, so the SDR stream does not state them
 
+# --- Previews: stills and clips of a source ----------------------------------
+# A stills pass picks frames at given times and writes them alone or tiled
+# into sheets as JPEG files; a clip is libx264, aac and mp4, listed above.
+
+filter select      all - previews: the first frame at or after each still's time
+filter tile        all - previews: still frames laid out in sheets
+encoder mjpeg      all - previews: each still or sheet encoded as JPEG
+muxer image2       all - previews: each still or sheet written to its own file in the run's scratch folder
+
 # --- Expert arguments: an operator's own -vf, -af and -c:a --------------------
 # An Expert profile passes its filter chain and audio encoder to ffmpeg as
 # written, so the common ones are built in.

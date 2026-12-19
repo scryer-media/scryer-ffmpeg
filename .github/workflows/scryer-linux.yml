@@ -241,16 +241,17 @@ jobs:
           sudo apt-get install -y --no-install-recommends libva2 libva-drm2
           ff="$RUNNER_TEMP/work/ffmpeg/ffmpeg"
           encoders=$("$ff" -hide_banner -encoders)
-          for e in libsvtav1 libaom-av1 libx265 libx264 libopus ac3 eac3 hevc_vaapi h264_vaapi \
+          for e in libsvtav1 libaom-av1 libx265 libx264 libopus ac3 eac3 mjpeg hevc_vaapi h264_vaapi \
                    hevc_nvenc h264_nvenc hevc_vulkan h264_vulkan; do
             echo "$encoders" | grep -q " $e " || { echo "missing encoder $e" >&2; exit 1; }
           done
           filters=$("$ff" -hide_banner -filters)
           for f in zscale tonemap sidedata sine fps yadif pad setsar setdar setpts hqdn3d unsharp eq deband \
-                   volume dynaudnorm acompressor alimiter channelmap; do
+                   volume dynaudnorm acompressor alimiter channelmap select tile; do
             echo "$filters" | grep -q " $f " || { echo "missing filter $f" >&2; exit 1; }
           done
           "$ff" -hide_banner -muxers | grep -q " mp4 " || { echo "missing muxer mp4" >&2; exit 1; }
+          "$ff" -hide_banner -muxers | grep -q " image2 " || { echo "missing muxer image2" >&2; exit 1; }
           bsfs=$("$ff" -hide_banner -bsfs)
           for b in hevc_mp4toannexb h264_mp4toannexb; do
             echo "$bsfs" | grep -qx "$b" || { echo "missing bitstream filter $b" >&2; exit 1; }
