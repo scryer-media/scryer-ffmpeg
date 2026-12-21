@@ -101,7 +101,7 @@ filter yadif       all - Expert -vf: deinterlacing
 filter pad         all - Expert -vf: padding to a frame size
 filter setsar      all - Expert -vf: sample aspect ratio
 filter setdar      all - Expert -vf: display aspect ratio
-filter setpts      all - Expert -vf: timestamp rewriting
+filter setpts      all - Expert -vf: timestamp rewriting; previews: marks a stills run whose seek landed past its first time
 filter hqdn3d      all - Expert -vf: denoise
 filter unsharp     all - Expert -vf: sharpen
 filter eq          all - Expert -vf: brightness, contrast, saturation and gamma
