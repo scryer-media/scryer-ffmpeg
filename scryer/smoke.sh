@@ -287,7 +287,7 @@ n=$(ffq -filter_complex "testsrc2=s=320x180:r=30000/1001:d=2,format=yuv420p,idet
 [ "$n" = 60 ] && pass "idet: $n verdicts" || fail "idet: ${n:-0} verdicts, expected 60: $(tail -n 1 idet.err)"
 
 # An inverse telecine: 60 frames at 30000/1001 to 48, at 1001/24000 s apart.
-n=$(ffq -filter_complex "testsrc2=s=320x180:r=30000/1001:d=2,format=yuv420p,fieldmatch=order=auto:combmatch=full,bwdif=mode=send_frame:parity=auto:deint=interlaced,decimate,settb=expr=1/240000,setpts=expr=N*10010" \
+n=$(ffq -filter_complex "testsrc2=s=320x180:r=30000/1001:d=2,format=yuv420p,fieldmatch=order=auto:combmatch=full,yadif=mode=send_frame:parity=auto:deint=interlaced,decimate,settb=expr=1/240000,setpts=expr=N*10010" \
         -c:v rawvideo -f matroska -progress pipe:1 /dev/null 2> ivtc.err | sed -n 's/^frame=//p' | tail -n 1)
 [ "$n" = 48 ] && pass "inverse telecine: $n frames" || fail "inverse telecine: ${n:-0} frames, expected 48: $(tail -n 1 ivtc.err)"
 

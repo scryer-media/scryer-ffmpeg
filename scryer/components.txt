@@ -83,8 +83,9 @@ filter sidedata    all - tone mapping to SDR: deletes the mastering display and 
 # A pass that measures its source's fields reads spans of it through idet,
 # printed per frame by metadata, into the null muxer. Interlaced and mixed
 # sources are deinterlaced by bwdif (above); a hard telecine goes back to
-# film through fieldmatch, bwdif and decimate, its times then set by settb
-# and setpts (listed with Expert) and cut by trim (listed with the guard).
+# film through fieldmatch, yadif and decimate, its times then set by settb
+# and setpts (yadif and setpts are listed with Expert) and cut by trim
+# (listed with the guard).
 
 filter idet        all - fields: each sampled frame judged combed, progressive or with a repeated field
 filter metadata    all - fields: idet's per-frame verdicts printed to standard output
