@@ -326,27 +326,28 @@ for pair in "libx265 hevc_mp4toannexb hvc1" "libx264 h264_mp4toannexb avc1"; do
     fi
 done
 
-# --- Previews: still sheets as JPEG files, and an MP4 clip ----------------------
+# --- Previews: still sheets as AVIF files, and an MP4 clip ----------------------
 # The worker's stills shape: the first frame at or after each time, square
-# pixels in full range, tiled 2 by 2, one JPEG file a sheet. Five frames make
-# two sheets, the second partly filled. The build has no JPEG demuxer, so each
-# sheet is checked for its start-of-image marker. The clip is the worker's
-# shape too, read back through the mov demuxer.
+# pixels in full range, tiled 2 by 2, one AVIF file a sheet, encoded by
+# libaom-av1 as a still picture. Five frames make two sheets, the second
+# partly filled. Each sheet is read back through the mov demuxer and decoded.
+# The clip is the worker's shape too, read back the same way.
 
 if ffq -filter_complex "testsrc2=s=640x360:r=24:d=12,format=yuv420p" -c:v libx264 -g 24 -f matroska pv.mkv 2> pv.err; then
     pick=""
     for t in 0.000000 1.000000 2.500000 4.000000 9.000000; do
         pick="$pick${pick:++}gte(t\\,$t)*not(gte(prev_t\\,$t))"
     done
-    rm -f s*.jpg
+    rm -f s*.avif
     if ffq -ss 1.000000 -t 10.000000 -f matroska -i pv.mkv -map 0:V:0 -an -sn -dn \
             -vf "select=expr=$pick,scale=w=320:h=trunc(320/dar/2)*2:out_range=full,format=pix_fmts=yuv420p,tile=layout=2x2" \
-            -fps_mode passthrough -frames:v 2 -c:v mjpeg -q:v 3 -f image2 -start_number 0 s%d.jpg 2> pv.err; then
+            -fps_mode passthrough -frames:v 2 -c:v libaom-av1 -still-picture 1 -cpu-used 6 -crf 20 \
+            -f image2 -start_number 0 s%d.avif 2> pv.err; then
         sheets=0
-        for f in s0.jpg s1.jpg; do
-            [ "$(od -An -tx1 -N2 "$f" 2> /dev/null | tr -d ' \n')" = ffd8 ] && sheets=$((sheets + 1))
+        for f in s0.avif s1.avif; do
+            [ -e "$f" ] && [ "$(decoded_frames -f mov -i "$f")" = 1 ] && video_line "$f" | grep -q '640x360' && sheets=$((sheets + 1))
         done
-        [ "$sheets" = 2 ] && [ ! -e s2.jpg ] && pass "previews: two JPEG sheets" || fail "previews: $sheets JPEG sheets, expected 2"
+        [ "$sheets" = 2 ] && [ ! -e s2.avif ] && pass "previews: two AVIF sheets" || fail "previews: $sheets AVIF sheets of 640x360, expected 2: $(tail -n 1 decode.err)"
     else
         fail "previews stills: $(tail -n 1 pv.err)"
     fi
