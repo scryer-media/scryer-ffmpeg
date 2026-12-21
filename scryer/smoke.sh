@@ -351,6 +351,23 @@ if ffq -filter_complex "testsrc2=s=640x360:r=24:d=12,format=yuv420p" -c:v libx26
     else
         fail "previews stills: $(tail -n 1 pv.err)"
     fi
+    # Stills far apart, as runs: each keeps its frames as rawvideo in
+    # Matroska, and a last run joins and lays them out.
+    rm -f p0.mkv p1.mkv s*.avif
+    if ffq -t 2.000000 -f matroska -i pv.mkv -map 0:V:0 -an -sn -dn \
+            -vf "select=expr=gte(t\\,0.000000)*not(gte(prev_t\\,0.000000))+gte(t\\,1.000000)*not(gte(prev_t\\,1.000000)),scale=w=320:h=trunc(320/dar/2)*2:out_range=full,format=pix_fmts=yuv420p" \
+            -fps_mode passthrough -frames:v 2 -c:v rawvideo -f matroska p0.mkv 2> pv.err &&
+        ffq -ss 8.000000 -t 3.000000 -f matroska -i pv.mkv -map 0:V:0 -an -sn -dn \
+            -vf "select=expr=gte(t\\,1.000000)*not(gte(prev_t\\,1.000000)),scale=w=320:h=trunc(320/dar/2)*2:out_range=full,format=pix_fmts=yuv420p" \
+            -fps_mode passthrough -frames:v 1 -c:v rawvideo -f matroska p1.mkv 2>> pv.err &&
+        ffq -f matroska -protocol_whitelist file -i p0.mkv -f matroska -protocol_whitelist file -i p1.mkv \
+            -filter_complex "[0:v][1:v]concat=n=2:v=1:a=0,tile=layout=2x2[s]" -map "[s]" -fps_mode passthrough \
+            -frames:v 1 -c:v libaom-av1 -still-picture 1 -cpu-used 6 -crf 20 -f image2 -start_number 0 s%d.avif 2>> pv.err; then
+        [ "$(decoded_frames -f mov -i s0.avif)" = 1 ] && video_line s0.avif | grep -q '640x360' && [ ! -e s1.avif ] &&
+            pass "previews: a sheet from stills read in runs" || fail "previews runs: no 640x360 sheet: $(tail -n 1 decode.err)"
+    else
+        fail "previews runs: $(tail -n 1 pv.err)"
+    fi
     if ffq -ss 2.000000 -t 4.000000 -f matroska -i pv.mkv -map 0:V:0 -map 0:a:0? -sn -dn \
             -vf "scale=w=trunc(480*dar/2)*2:h=480,format=pix_fmts=yuv420p" -c:v libx264 -preset veryfast -crf 23 \
             -c:a aac -ac 2 -b:a 128k -movflags +faststart -f mp4 clip.mp4 2> pv.err; then

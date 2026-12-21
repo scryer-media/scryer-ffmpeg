@@ -82,10 +82,13 @@ filter sidedata    all - tone mapping to SDR: deletes the mastering display and 
 # --- Previews: stills and clips of a source ----------------------------------
 # A stills pass picks frames at given times and writes them alone or tiled
 # into sheets as AVIF files, encoded by libaom-av1 as still pictures; a clip
-# is libx264, aac and mp4, listed above.
+# is libx264, aac and mp4, listed above. Stills far apart are read in runs,
+# one seek each: a run keeps its frames as rawvideo in Matroska, and a last
+# run joins the runs' frames and lays them out.
 
 filter select      all - previews: the first frame at or after each still's time
 filter tile        all - previews: still frames laid out in sheets
+filter concat      all - previews: the frames of a stills pass's runs joined in order before they are laid out
 muxer image2       all - previews: each still or sheet written to its own file in the run's scratch folder
 muxer avif         all - previews: the AVIF container image2 writes each .avif still or sheet through
 
@@ -163,7 +166,7 @@ decoder ffvhuff    all - FFmpeg HuffYUV capture sources in AVI and Matroska
 decoder utvideo    all - Ut Video capture sources in AVI and Matroska
 decoder vvc        all - VVC (H.266) sources in MP4, Matroska and MPEG-TS
 decoder cavs       all - AVS sources in broadcast MPEG-TS
-decoder rawvideo   all - uncompressed video in AVI, MOV and MXF
+decoder rawvideo   all - uncompressed video in AVI, MOV and MXF, and the frames a stills run keeps
 decoder png        all - PNG cover pictures (attached pictures in MP4, MOV and Matroska)
 
 # --- Audio decoders: the track converted to Opus -----------------------------
@@ -264,7 +267,7 @@ parser dvdsub      all - DVD subtitles copied from PS
 
 # --- Video encoders -----------------------------------------------------------
 
-encoder rawvideo           all - the hardware decode probe writes -c:v rawvideo to Matroska
+encoder rawvideo           all - the hardware decode probe writes -c:v rawvideo to Matroska; so does each run of a stills pass
 encoder libsvtav1          all libsvtav1 AV1 software encoder (probe SOFTWARE_VIDEO)
 encoder libaom_av1         all libaom AV1 software encoder (probe SOFTWARE_VIDEO, libaom-av1)
 encoder libx265            all libx265 HEVC software encoder (probe SOFTWARE_VIDEO)

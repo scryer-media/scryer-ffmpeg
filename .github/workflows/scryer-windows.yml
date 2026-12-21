@@ -117,7 +117,7 @@ jobs:
           done
           filters=$("$ff" -hide_banner -filters | tr -d '\r')
           for f in zscale tonemap sidedata sine fps yadif pad setsar setdar setpts hqdn3d unsharp eq deband \
-                   volume dynaudnorm acompressor alimiter channelmap select tile; do
+                   volume dynaudnorm acompressor alimiter channelmap select tile concat; do
             echo "$filters" | grep -q " $f " || { echo "missing filter $f" >&2; exit 1; }
           done
           "$ff" -hide_banner -muxers | grep -q " mp4 " || { echo "missing muxer mp4" >&2; exit 1; }
