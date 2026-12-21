@@ -28,8 +28,8 @@ skip() { echo "SKIP $*"; }
 ffq() { "$ff" -nostdin -hide_banner -v error -y "$@"; }
 
 # Frames a decode of the input options "$@" produces, from ffmpeg's own
-# progress report. The build has no null muxer, so frames go to Matroska as
-# rawvideo, the way the worker's decode probe writes them. Matroska takes
+# progress report. Frames go to Matroska as rawvideo, the way the worker's
+# decode probe writes them. Matroska takes
 # raw 8-bit 4:2:0 only, so deeper sources are converted first.
 decoded_frames() {
     ffq "$@" -map 0:v:0 -vf format=yuv420p -c:v rawvideo -f matroska -progress pipe:1 /dev/null 2> decode.err |
@@ -280,6 +280,16 @@ fi
 n=$(ffq -filter_complex "testsrc2=s=320x180:r=24:d=2,format=yuv420p,bwdif=mode=send_frame:deint=all" \
         -c:v rawvideo -f matroska -progress pipe:1 /dev/null 2> bwdif.err | sed -n 's/^frame=//p' | tail -n 1)
 [ "$n" = 48 ] && pass "bwdif: $n frames" || fail "bwdif: ${n:-0} frames, expected 48: $(tail -n 1 bwdif.err)"
+
+# A field sample: idet's verdicts printed per frame, the frames to the null muxer.
+n=$(ffq -filter_complex "testsrc2=s=320x180:r=30000/1001:d=2,format=yuv420p,idet,metadata=mode=print:file=pipe\\\\:1" \
+        -c:v rawvideo -f null - 2> idet.err | grep -c '^lavfi.idet.single.current_frame=')
+[ "$n" = 60 ] && pass "idet: $n verdicts" || fail "idet: ${n:-0} verdicts, expected 60: $(tail -n 1 idet.err)"
+
+# An inverse telecine: 60 frames at 30000/1001 to 48, at 1001/24000 s apart.
+n=$(ffq -filter_complex "testsrc2=s=320x180:r=30000/1001:d=2,format=yuv420p,fieldmatch=order=auto:combmatch=full,yadif=mode=send_frame:parity=auto:deint=interlaced,decimate,settb=expr=1/240000,setpts=expr=N*10010" \
+        -c:v rawvideo -f matroska -progress pipe:1 /dev/null 2> ivtc.err | sed -n 's/^frame=//p' | tail -n 1)
+[ "$n" = 48 ] && pass "inverse telecine: $n frames" || fail "inverse telecine: ${n:-0} frames, expected 48: $(tail -n 1 ivtc.err)"
 
 if ffq -f matroska -i pcm51.mkv -map 0:a:0 \
         -af "pan=stereo|FL=0.5*FL+0.5*FC|FR=0.5*FR+0.5*FC,loudnorm=I=-23:TP=-2:LRA=7,aresample=48000" \

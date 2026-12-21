@@ -79,6 +79,23 @@ filter zscale      all libzimg tone mapping to SDR: PQ or HLG to linear light, B
 filter tonemap     all - tone mapping to SDR: maps linear HDR light into the SDR range between the zscale steps
 filter sidedata    all - tone mapping to SDR: deletes the mastering display and content light side data the HDR frames carry, so the SDR stream does not state them
 
+# --- Fields: interlaced and telecined sources --------------------------------
+# A pass that measures its source's fields reads spans of it through idet,
+# printed per frame by metadata, into the null muxer. Interlaced and mixed
+# sources are deinterlaced by bwdif (above); a hard telecine goes back to
+# film through fieldmatch, yadif and decimate, its times then set by settb
+# and setpts and cut by trim (listed with the guard). Expert chains use
+# yadif and setpts too, and previews use setpts.
+
+filter idet        all - fields: each sampled frame judged combed, progressive or with a repeated field
+filter metadata    all - fields: idet's per-frame verdicts printed to standard output
+muxer null         all - fields: the sampled frames are decoded and judged, not written
+filter fieldmatch  all - fields: a hard telecine's fields woven back into film frames
+filter yadif       all - fields: the frames fieldmatch cannot weave deinterlaced; Expert -vf: deinterlacing
+filter decimate    all - fields: the repeated frame of each five dropped from a hard telecine
+filter settb       all - fields: an inverse telecine's output in a time base where each film frame is exact
+filter setpts      all - fields: each film frame's time set; previews: marks a stills run whose seek landed past its first time; Expert -vf: timestamp rewriting
+
 # --- Previews: stills and clips of a source ----------------------------------
 # A stills pass picks frames at given times and writes them alone or tiled
 # into sheets as AVIF files, encoded by libaom-av1 as still pictures; a clip
@@ -94,14 +111,13 @@ muxer avif         all - previews: the AVIF container image2 writes each .avif s
 
 # --- Expert arguments: an operator's own -vf, -af and -c:a --------------------
 # An Expert profile passes its filter chain and audio encoder to ffmpeg as
-# written, so the common ones are built in.
+# written, so the common ones are built in. yadif and setpts are listed
+# with the fields.
 
 filter fps         all - Expert -vf: frame rate conversion
-filter yadif       all - Expert -vf: deinterlacing
 filter pad         all - Expert -vf: padding to a frame size
 filter setsar      all - Expert -vf: sample aspect ratio
 filter setdar      all - Expert -vf: display aspect ratio
-filter setpts      all - Expert -vf: timestamp rewriting; previews: marks a stills run whose seek landed past its first time
 filter hqdn3d      all - Expert -vf: denoise
 filter unsharp     all - Expert -vf: sharpen
 filter eq          all - Expert -vf: brightness, contrast, saturation and gamma
@@ -267,7 +283,7 @@ parser dvdsub      all - DVD subtitles copied from PS
 
 # --- Video encoders -----------------------------------------------------------
 
-encoder rawvideo           all - the hardware decode probe writes -c:v rawvideo to Matroska; so does each run of a stills pass
+encoder rawvideo           all - the hardware decode probe writes -c:v rawvideo to Matroska; so does each run of a stills pass, and a field sample to the null muxer
 encoder libsvtav1          all libsvtav1 AV1 software encoder (probe SOFTWARE_VIDEO)
 encoder libaom_av1         all libaom AV1 software encoder (probe SOFTWARE_VIDEO, libaom-av1)
 encoder libx265            all libx265 HEVC software encoder (probe SOFTWARE_VIDEO)
