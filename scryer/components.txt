@@ -79,6 +79,20 @@ filter zscale      all libzimg tone mapping to SDR: PQ or HLG to linear light, B
 filter tonemap     all - tone mapping to SDR: maps linear HDR light into the SDR range between the zscale steps
 filter sidedata    all - tone mapping to SDR: deletes the mastering display and content light side data the HDR frames carry, so the SDR stream does not state them
 
+# --- Fields: interlaced and telecined sources --------------------------------
+# A pass that measures its source's fields reads spans of it through idet,
+# printed per frame by metadata, into the null muxer. Interlaced and mixed
+# sources are deinterlaced by bwdif (above); a hard telecine goes back to
+# film through fieldmatch, bwdif and decimate, its times then set by settb
+# and setpts (listed with Expert) and cut by trim (listed with the guard).
+
+filter idet        all - fields: each sampled frame judged combed, progressive or with a repeated field
+filter metadata    all - fields: idet's per-frame verdicts printed to standard output
+muxer null         all - fields: the sampled frames are decoded and judged, not written
+filter fieldmatch  all - fields: a hard telecine's fields woven back into film frames
+filter decimate    all - fields: the repeated frame of each five dropped from a hard telecine
+filter settb       all - fields: an inverse telecine's output in a time base where each film frame is exact
+
 # --- Previews: stills and clips of a source ----------------------------------
 # A stills pass picks frames at given times and writes them alone or tiled
 # into sheets as JPEG files; a clip is libx264, aac and mp4, listed above.
