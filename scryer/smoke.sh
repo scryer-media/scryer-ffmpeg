@@ -283,7 +283,7 @@ n=$(ffq -filter_complex "testsrc2=s=320x180:r=24:d=2,format=yuv420p,bwdif=mode=s
 
 # A field sample: idet's verdicts printed per frame, the frames to the null muxer.
 n=$(ffq -filter_complex "testsrc2=s=320x180:r=30000/1001:d=2,format=yuv420p,idet,metadata=mode=print:file=pipe\\\\:1" \
-        -f null - 2> idet.err | grep -c '^lavfi.idet.single.current_frame=')
+        -c:v rawvideo -f null - 2> idet.err | grep -c '^lavfi.idet.single.current_frame=')
 [ "$n" = 60 ] && pass "idet: $n verdicts" || fail "idet: ${n:-0} verdicts, expected 60: $(tail -n 1 idet.err)"
 
 # An inverse telecine: 60 frames at 30000/1001 to 48, at 1001/24000 s apart.

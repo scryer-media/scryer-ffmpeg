@@ -278,7 +278,7 @@ parser dvdsub      all - DVD subtitles copied from PS
 
 # --- Video encoders -----------------------------------------------------------
 
-encoder rawvideo           all - the hardware decode probe writes -c:v rawvideo to Matroska
+encoder rawvideo           all - the hardware decode probe writes -c:v rawvideo to Matroska, and a field sample to the null muxer
 encoder libsvtav1          all libsvtav1 AV1 software encoder (probe SOFTWARE_VIDEO)
 encoder libaom_av1         all libaom AV1 software encoder (probe SOFTWARE_VIDEO, libaom-av1)
 encoder libx265            all libx265 HEVC software encoder (probe SOFTWARE_VIDEO)
