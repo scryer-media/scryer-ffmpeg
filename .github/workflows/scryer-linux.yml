@@ -253,7 +253,7 @@ jobs:
           "$ff" -hide_banner -muxers | grep -q " mp4 " || { echo "missing muxer mp4" >&2; exit 1; }
           "$ff" -hide_banner -muxers | grep -q " image2 " || { echo "missing muxer image2" >&2; exit 1; }
           "$ff" -hide_banner -muxers | grep -q " avif " || { echo "missing muxer avif" >&2; exit 1; }
-          for f in idet metadata fieldmatch decimate settb bwdif trim; do
+          for f in idet metadata fieldmatch decimate settb bwdif trim ocr; do
             echo "$filters" | grep -q " $f " || { echo "missing filter $f" >&2; exit 1; }
           done
           "$ff" -hide_banner -muxers | grep -q " null " || { echo "missing muxer null" >&2; exit 1; }

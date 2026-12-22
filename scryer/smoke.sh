@@ -390,5 +390,53 @@ else
     fail "previews source: $(tail -n 1 pv.err)"
 fi
 
+# --- Menu text: the language data compiled in, by the ocr filter -----------------
+# Two grey 48x16 rawvideo frames in Matroska: a word in a 5x7 dot font, then
+# nothing. The same words come back with a second language loaded beside
+# English, and a language that is not built in is left out.
+
+{
+    printf '%s' ................................................
+    printf '%s' ................................................
+    printf '%s' ................................................
+    printf '%s' ................................................
+    printf '%s' ......#...#.#####.#...#.#...#...................
+    printf '%s' ......##.##.#.....##..#.#...#...................
+    printf '%s' ......#.#.#.#.....#.#.#.#...#...................
+    printf '%s' ......#.#.#.####..#.#.#.#...#...................
+    printf '%s' ......#...#.#.....#.#.#.#...#...................
+    printf '%s' ......#...#.#.....#..##.#...#...................
+    printf '%s' ......#...#.#####.#...#..###....................
+    printf '%s' ................................................
+    printf '%s' ................................................
+    printf '%s' ................................................
+    printf '%s' ................................................
+    printf '%s' ................................................
+} > word.txt
+LC_ALL=C tr '.#' '\000\377' < word.txt > word.gray
+LC_ALL=C tr '.#' '\000\000' < word.txt > blank.gray
+{
+    bytes 1a 45 df a3 93  42 82 88; printf matroska; bytes 42 87 81 04  42 85 81 02
+    bytes 18 53 80 67 01 ff ff ff ff ff ff ff
+    bytes 15 49 a9 66 87  2a d7 b1 83 0f 42 40
+    # One video track, V_UNCOMPRESSED, 48x16, ColourSpace Y800.
+    bytes 16 54 ae 6b ac  ae aa  d7 81 01  73 c5 81 01  83 81 01  86 8e; printf V_UNCOMPRESSED
+    bytes e0 8e  b0 81 30  ba 81 10  2e b5 24 84; printf Y800
+    for f in word:00 blank:01; do
+        bytes 1f 43 b6 75; size8 $((3 + 1 + 8 + 4 + 768))
+        bytes e7 81 "${f#*:}"
+        bytes a3; size8 772; bytes 81 00 00 80
+        cat "${f%:*}.gray"
+    done
+} > ocr.mkv
+for lang in eng jpn+eng none+eng; do
+    ffq -f matroska -i ocr.mkv -map 0:v:0 \
+        -vf "scale=w=iw*6:h=ih*6:flags=lanczos,ocr=language=$lang:whitelist=:psm=6,metadata=mode=print:key=lavfi.ocr.text:file=-" \
+        -fps_mode passthrough -c:v rawvideo -f null - > ocr.txt 2> ocr.err
+    text=$(grep -v '^frame:' ocr.txt | grep . | tr '\n' ' ')
+    [ "$text" = "lavfi.ocr.text=MENU lavfi.ocr.text= " ] && pass "menu text: read with $lang" ||
+        fail "menu text with $lang: '$text' $(tail -n 1 ocr.err)"
+done
+
 echo "work dir: $work"
 exit $failed

@@ -16,6 +16,9 @@ x264 https://code.videolan.org/videolan/x264.git - b35605ace3ddf7c1a5d67a2eb553f
 opus https://github.com/xiph/opus.git v1.6.1 22244de5a79bd1d6d623c32e72bf1954b56235be all Opus encoder for the audio track (libopus)
 dav1d https://code.videolan.org/videolan/dav1d.git 1.5.5 6c7bee685677fd997a431302be4fea8ea4017606 all AV1 software decoder (libdav1d)
 zimg https://github.com/sekrit-twc/zimg.git release-3.0.6 f819b14e8f39d1282400b0d9543e8ef73c1b2bbd all colour space, transfer and range conversion behind the zscale filter, which tone mapping to SDR needs (libzimg). Built with cmake/zimg, not its autotools build
+leptonica https://github.com/DanBloomberg/leptonica.git 1.87.0 13275a278eb55b5746e33f95fbf5a2c8f604b3ab all image library Tesseract works on (liblept). Built without its image file formats, so it needs no other library
+tesseract https://github.com/tesseract-ocr/tesseract.git 5.5.6 fd17c671c51d6f752f5497345b8cd789297042a6 all text recognition behind the ocr filter, which reads the text on a disc menu's buttons (libtesseract). The LSTM engine alone
+tessdata_fast https://github.com/tesseract-ocr/tessdata_fast.git 4.1.0 65727574dfcd264acbb0c3e07860e4e9e9b22185 all Tesseract's language data, compiled into the binary. fetch.sh takes only the languages tessdata/languages.txt lists, with the SHA-256 of each
 zlib https://github.com/madler/zlib.git v1.4 99623ef7097352da7993ba614161fd6a311e046e linux,windows compressed Matroska tracks and MOV headers; macOS links the system zlib
 
 # --- GPU headers and user-space libraries, Linux and Windows only ------------

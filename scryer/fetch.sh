@@ -36,6 +36,18 @@ if [ -z "$platform" ]; then
 fi
 only=" $* "
 
+# tessdata_fast is over 1 GB with every language: only the files
+# tessdata/languages.txt lists are taken, from the tag's tree. deps.sh checks
+# each one's SHA-256.
+fetch_tessdata() {
+    git -c advice.detachedHead=false clone --quiet --depth 1 --filter=blob:none --no-checkout \
+        --no-recurse-submodules --branch "$1" "$2" "$3"
+    # shellcheck disable=SC2046
+    git -C "$3" sparse-checkout set --no-cone LICENSE \
+        $(grep -v '^[[:space:]]*\(#\|$\)' "$here/tessdata/languages.txt" | sed 's/ .*/.traineddata/')
+    git -C "$3" -c advice.detachedHead=false checkout --quiet
+}
+
 mkdir -p "$src_dir"
 grep -v '^[[:space:]]*\(#\|$\)' "$here/sources.txt" | while read -r name url tag commit plats _; do
     [ "$plats" != mold-vendor ] || continue
@@ -50,6 +62,8 @@ grep -v '^[[:space:]]*\(#\|$\)' "$here/sources.txt" | while read -r name url tag
         git init --quiet "$dir"
         git -C "$dir" fetch --quiet --depth 1 --no-recurse-submodules "$url" "$commit"
         git -C "$dir" -c advice.detachedHead=false checkout --quiet FETCH_HEAD
+    elif [ ! -d "$dir/.git" ] && [ "$name" = tessdata_fast ]; then
+        fetch_tessdata "$tag" "$url" "$dir"
     elif [ ! -d "$dir/.git" ]; then
         git -c advice.detachedHead=false clone --quiet --depth 1 --no-recurse-submodules --branch "$tag" "$url" "$dir"
     fi

@@ -106,6 +106,7 @@ filter setpts      all - fields: each film frame's time set; previews: marks a s
 filter select      all - previews: the first frame at or after each still's time
 filter tile        all - previews: still frames laid out in sheets
 filter concat      all - previews: the frames of a stills pass's runs joined in order before they are laid out
+filter ocr         all libtesseract menu text: reads the text on a disc menu's button pictures, printed as frame metadata
 muxer image2       all - previews: each still or sheet written to its own file in the run's scratch folder
 muxer avif         all - previews: the AVIF container image2 writes each .avif still or sheet through
 
