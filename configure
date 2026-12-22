@@ -2450,6 +2450,7 @@ HEADERS_LIST="
     malloc_h
     poll_h
     pthread_np_h
+    scryer_tessdata_h
     sys_hwprobe_h
     sys_param_h
     sys_resource_h
@@ -7359,7 +7360,8 @@ enabled libsrt            && require_pkg_config libsrt "srt >= 1.3.0" srt/srt.h 
 enabled libsvtav1         && require_pkg_config libsvtav1 "SvtAv1Enc >= 0.9.0" EbSvtAv1Enc.h svt_av1_enc_init_handle
 enabled libsvtjpegxs      && require_pkg_config libsvtjpegxs "SvtJpegxs >= 0.10.0" SvtJpegxsEnc.h svt_jpeg_xs_encoder_init
 enabled libtensorflow     && require libtensorflow tensorflow/c/c_api.h TF_Version -ltensorflow
-enabled libtesseract      && require_pkg_config libtesseract tesseract tesseract/capi.h TessBaseAPICreate
+enabled libtesseract      && require_pkg_config libtesseract tesseract tesseract/capi.h TessBaseAPICreate &&
+                               check_headers scryer_tessdata.h $libtesseract_cflags
 enabled libtheora         && { check_pkg_config libtheora theoraenc theora/theoraenc.h th_info_init ||
                                require libtheora theora/theoraenc.h th_info_init -ltheoraenc -ltheoradec -logg; }
 enabled libtls            && require_pkg_config libtls libtls tls.h tls_configure &&

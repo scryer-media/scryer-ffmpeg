@@ -18,7 +18,12 @@
  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
+#include "config.h"
+
 #include <tesseract/capi.h>
+#if HAVE_SCRYER_TESSDATA_H
+#include <scryer_tessdata.h>
+#endif
 
 #include "libavutil/opt.h"
 #include "avfilter.h"
@@ -32,6 +37,7 @@ typedef struct OCRContext {
     char *language;
     char *whitelist;
     char *blacklist;
+    int psm;
 
     TessBaseAPI *tess;
 } OCRContext;
@@ -44,15 +50,26 @@ static const AVOption ocr_options[] = {
     { "language",  "set language",            OFFSET(language),  AV_OPT_TYPE_STRING, {.str="eng"}, 0, 0, FLAGS },
     { "whitelist", "set character whitelist", OFFSET(whitelist), AV_OPT_TYPE_STRING, {.str="0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.:;,-+_!?\"'[]{}()<>|/\\=*&%$#@!~ "}, 0, 0, FLAGS },
     { "blacklist", "set character blacklist", OFFSET(blacklist), AV_OPT_TYPE_STRING, {.str=""},    0, 0, FLAGS },
+    { "psm",       "set page segmentation mode, -1 for Tesseract's default", OFFSET(psm), AV_OPT_TYPE_INT, {.i64=-1}, -1, PSM_COUNT - 1, FLAGS },
     { NULL }
 };
 
 static av_cold int init(AVFilterContext *ctx)
 {
     OCRContext *s = ctx->priv;
+    int ret;
 
     s->tess = TessBaseAPICreate();
-    if (TessBaseAPIInit3(s->tess, s->datapath, s->language) == -1) {
+    if (!s->tess)
+        return AVERROR(ENOMEM);
+#if HAVE_SCRYER_TESSDATA_H
+    /* The compiled-in language data, unless a folder of it is named. */
+    if (!s->datapath)
+        ret = scryer_tessdata_init(s->tess, s->language);
+    else
+#endif
+    ret = TessBaseAPIInit3(s->tess, s->datapath, s->language);
+    if (ret) {
         av_log(ctx, AV_LOG_ERROR, "failed to init tesseract\n");
         return AVERROR(EINVAL);
     }
@@ -66,6 +83,9 @@ static av_cold int init(AVFilterContext *ctx)
         av_log(ctx, AV_LOG_ERROR, "failed to set blacklist\n");
         return AVERROR(EINVAL);
     }
+
+    if (s->psm >= 0)
+        TessBaseAPISetPageSegMode(s->tess, s->psm);
 
     av_log(ctx, AV_LOG_DEBUG, "Tesseract version: %s\n", TessVersion());
 
@@ -97,15 +117,18 @@ static int filter_frame(AVFilterLink *inlink, AVFrame *in)
                              in->linesize[0], 0, 0, in->width, in->height);
     confs = TessBaseAPIAllWordConfidences(s->tess);
     av_dict_set(metadata, "lavfi.ocr.text", result, 0);
-    for (int i = 0; confs[i] != -1; i++) {
+    /* NULL when recognition failed. */
+    for (int i = 0; confs && confs[i] != -1; i++) {
         char number[256];
 
         snprintf(number, sizeof(number), "%d ", confs[i]);
         av_dict_set(metadata, "lavfi.ocr.confidence", number, AV_DICT_APPEND);
     }
 
-    TessDeleteText(result);
-    TessDeleteIntArray(confs);
+    if (result)
+        TessDeleteText(result);
+    if (confs)
+        TessDeleteIntArray(confs);
 
     return ff_filter_frame(outlink, in);
 }
@@ -114,8 +137,10 @@ static av_cold void uninit(AVFilterContext *ctx)
 {
     OCRContext *s = ctx->priv;
 
-    TessBaseAPIEnd(s->tess);
-    TessBaseAPIDelete(s->tess);
+    if (s->tess) {
+        TessBaseAPIEnd(s->tess);
+        TessBaseAPIDelete(s->tess);
+    }
 }
 
 AVFILTER_DEFINE_CLASS(ocr);
