@@ -463,8 +463,14 @@ build_tesseract() {
     need cmake tesseract && need ninja tesseract || return 1
     s=$(src_of tesseract) || return 1
     b="$build_root/tesseract"
+    # Tesseract's errcode.h defines __attribute__ away for a compiler that
+    # does not define __GNUC__. clang-cl is one, and its own intrinsic headers
+    # need the attribute, so the name is defined as itself there, which
+    # errcode.h takes as already defined.
+    attribute=
+    [ "$platform" = windows ] && attribute=-DCMAKE_CXX_FLAGS_INIT=-D__attribute__=__attribute__
     # shellcheck disable=SC2046
-    cmake -S "$s" -B "$b" $(cmake_common) \
+    cmake -S "$s" -B "$b" $(cmake_common) ${attribute:+"$attribute"} \
         "-DLeptonica_DIR=$(native_path "$prefix")/lib/cmake/leptonica" \
         -DDISABLE_TIFF=ON -DDISABLE_ARCHIVE=ON -DDISABLE_CURL=ON -DOPENMP_BUILD=OFF \
         -DGRAPHICS_DISABLED=ON -DDISABLED_LEGACY_ENGINE=ON -DENABLE_NATIVE=OFF \
