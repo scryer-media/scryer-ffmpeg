@@ -99,7 +99,7 @@ grep -v '^[[:space:]]*\(#\|$\)' "$here/../sources.txt" | while read -r lib url t
     for f in "$dir"/*; do
         [ -f "$f" ] || continue
         case "$(basename "$f" | tr '[:lower:]' '[:upper:]')" in
-            LICENSE*|LICENCE*|COPYING*|PATENTS*|NOTICE*)
+            LICENSE*|LICENCE*|COPYING*|PATENTS*|NOTICE*|*-LICENSE.TXT)
                 mkdir -p "$out/licenses/$lib"
                 cp "$f" "$out/licenses/$lib/"
                 found=1 ;;

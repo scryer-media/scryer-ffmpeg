@@ -28,8 +28,8 @@ skip() { echo "SKIP $*"; }
 ffq() { "$ff" -nostdin -hide_banner -v error -y "$@"; }
 
 # Frames a decode of the input options "$@" produces, from ffmpeg's own
-# progress report. The build has no null muxer, so frames go to Matroska as
-# rawvideo, the way the worker's decode probe writes them. Matroska takes
+# progress report. Frames go to Matroska as rawvideo, the way the worker's
+# decode probe writes them. Matroska takes
 # raw 8-bit 4:2:0 only, so deeper sources are converted first.
 decoded_frames() {
     ffq "$@" -map 0:v:0 -vf format=yuv420p -c:v rawvideo -f matroska -progress pipe:1 /dev/null 2> decode.err |
@@ -281,6 +281,16 @@ n=$(ffq -filter_complex "testsrc2=s=320x180:r=24:d=2,format=yuv420p,bwdif=mode=s
         -c:v rawvideo -f matroska -progress pipe:1 /dev/null 2> bwdif.err | sed -n 's/^frame=//p' | tail -n 1)
 [ "$n" = 48 ] && pass "bwdif: $n frames" || fail "bwdif: ${n:-0} frames, expected 48: $(tail -n 1 bwdif.err)"
 
+# A field sample: idet's verdicts printed per frame, the frames to the null muxer.
+n=$(ffq -filter_complex "testsrc2=s=320x180:r=30000/1001:d=2,format=yuv420p,idet,metadata=mode=print:file=pipe\\\\:1" \
+        -c:v rawvideo -f null - 2> idet.err | grep -c '^lavfi.idet.single.current_frame=')
+[ "$n" = 60 ] && pass "idet: $n verdicts" || fail "idet: ${n:-0} verdicts, expected 60: $(tail -n 1 idet.err)"
+
+# An inverse telecine: 60 frames at 30000/1001 to 48, at 1001/24000 s apart.
+n=$(ffq -filter_complex "testsrc2=s=320x180:r=30000/1001:d=2,format=yuv420p,fieldmatch=order=auto:combmatch=full,yadif=mode=send_frame:parity=auto:deint=interlaced,decimate,settb=expr=1/240000,setpts=expr=N*10010" \
+        -c:v rawvideo -f matroska -progress pipe:1 /dev/null 2> ivtc.err | sed -n 's/^frame=//p' | tail -n 1)
+[ "$n" = 48 ] && pass "inverse telecine: $n frames" || fail "inverse telecine: ${n:-0} frames, expected 48: $(tail -n 1 ivtc.err)"
+
 if ffq -f matroska -i pcm51.mkv -map 0:a:0 \
         -af "pan=stereo|FL=0.5*FL+0.5*FC|FR=0.5*FR+0.5*FC,loudnorm=I=-23:TP=-2:LRA=7,aresample=48000" \
         -c:a aac -b:a 160k -f matroska aac.mka 2> aac.err; then
@@ -324,6 +334,108 @@ for pair in "libx265 hevc_mp4toannexb hvc1" "libx264 h264_mp4toannexb avc1"; do
     else
         fail "comparison copy $2: $(tail -n 1 cmp.err)"
     fi
+done
+
+# --- Previews: still sheets as AVIF files, and an MP4 clip ----------------------
+# The worker's stills shape: the first frame at or after each time, square
+# pixels in full range, tiled 2 by 2, one AVIF file a sheet, encoded by
+# libaom-av1 as a still picture. Five frames make two sheets, the second
+# partly filled. Each sheet is read back through the mov demuxer and decoded.
+# The clip is the worker's shape too, read back the same way.
+
+if ffq -filter_complex "testsrc2=s=640x360:r=24:d=12,format=yuv420p" -c:v libx264 -g 24 -f matroska pv.mkv 2> pv.err; then
+    pick=""
+    for t in 0.000000 1.000000 2.500000 4.000000 9.000000; do
+        pick="$pick${pick:++}gte(t\\,$t)*not(gte(prev_t\\,$t))"
+    done
+    rm -f s*.avif
+    if ffq -ss 1.000000 -t 10.000000 -f matroska -i pv.mkv -map 0:V:0 -an -sn -dn \
+            -vf "select=expr=$pick,scale=w=320:h=trunc(320/dar/2)*2:out_range=full,format=pix_fmts=yuv420p,tile=layout=2x2" \
+            -fps_mode passthrough -frames:v 2 -c:v libaom-av1 -still-picture 1 -cpu-used 6 -crf 20 \
+            -f image2 -start_number 0 s%d.avif 2> pv.err; then
+        sheets=0
+        for f in s0.avif s1.avif; do
+            [ -e "$f" ] && [ "$(decoded_frames -f mov -i "$f")" = 1 ] && video_line "$f" | grep -q '640x360' && sheets=$((sheets + 1))
+        done
+        [ "$sheets" = 2 ] && [ ! -e s2.avif ] && pass "previews: two AVIF sheets" || fail "previews: $sheets AVIF sheets of 640x360, expected 2: $(tail -n 1 decode.err)"
+    else
+        fail "previews stills: $(tail -n 1 pv.err)"
+    fi
+    # Stills far apart, as runs: each keeps its frames as rawvideo in
+    # Matroska, and a last run joins and lays them out.
+    rm -f p0.mkv p1.mkv s*.avif
+    if ffq -t 2.000000 -f matroska -i pv.mkv -map 0:V:0 -an -sn -dn \
+            -vf "select=expr=gte(t\\,0.000000)*not(gte(prev_t\\,0.000000))+gte(t\\,1.000000)*not(gte(prev_t\\,1.000000)),scale=w=320:h=trunc(320/dar/2)*2:out_range=full,format=pix_fmts=yuv420p" \
+            -fps_mode passthrough -frames:v 2 -c:v rawvideo -f matroska p0.mkv 2> pv.err &&
+        ffq -ss 8.000000 -t 3.000000 -f matroska -i pv.mkv -map 0:V:0 -an -sn -dn \
+            -vf "select=expr=gte(t\\,1.000000)*not(gte(prev_t\\,1.000000)),scale=w=320:h=trunc(320/dar/2)*2:out_range=full,format=pix_fmts=yuv420p" \
+            -fps_mode passthrough -frames:v 1 -c:v rawvideo -f matroska p1.mkv 2>> pv.err &&
+        ffq -f matroska -protocol_whitelist file -i p0.mkv -f matroska -protocol_whitelist file -i p1.mkv \
+            -filter_complex "[0:v][1:v]concat=n=2:v=1:a=0,tile=layout=2x2[s]" -map "[s]" -fps_mode passthrough \
+            -frames:v 1 -c:v libaom-av1 -still-picture 1 -cpu-used 6 -crf 20 -f image2 -start_number 0 s%d.avif 2>> pv.err; then
+        [ "$(decoded_frames -f mov -i s0.avif)" = 1 ] && video_line s0.avif | grep -q '640x360' && [ ! -e s1.avif ] &&
+            pass "previews: a sheet from stills read in runs" || fail "previews runs: no 640x360 sheet: $(tail -n 1 decode.err)"
+    else
+        fail "previews runs: $(tail -n 1 pv.err)"
+    fi
+    if ffq -ss 2.000000 -t 4.000000 -f matroska -i pv.mkv -map 0:V:0 -map 0:a:0? -sn -dn \
+            -vf "scale=w=trunc(480*dar/2)*2:h=480,format=pix_fmts=yuv420p" -c:v libx264 -preset veryfast -crf 23 \
+            -c:a aac -ac 2 -b:a 128k -movflags +faststart -f mp4 clip.mp4 2> pv.err; then
+        n=$(decoded_frames -f mov -i clip.mp4)
+        [ "$n" = 96 ] && pass "previews: clip of $n frames in MP4" || fail "previews clip: ${n:-0} frames, expected 96: $(tail -n 1 decode.err)"
+    else
+        fail "previews clip: $(tail -n 1 pv.err)"
+    fi
+else
+    fail "previews source: $(tail -n 1 pv.err)"
+fi
+
+# --- Menu text: the language data compiled in, by the ocr filter -----------------
+# Two grey 48x16 rawvideo frames in Matroska: a word in a 5x7 dot font, then
+# nothing. The same words come back with a second language loaded beside
+# English, and a language that is not built in is left out.
+
+{
+    printf '%s' ................................................
+    printf '%s' ................................................
+    printf '%s' ................................................
+    printf '%s' ................................................
+    printf '%s' ......#...#.#####.#...#.#...#...................
+    printf '%s' ......##.##.#.....##..#.#...#...................
+    printf '%s' ......#.#.#.#.....#.#.#.#...#...................
+    printf '%s' ......#.#.#.####..#.#.#.#...#...................
+    printf '%s' ......#...#.#.....#.#.#.#...#...................
+    printf '%s' ......#...#.#.....#..##.#...#...................
+    printf '%s' ......#...#.#####.#...#..###....................
+    printf '%s' ................................................
+    printf '%s' ................................................
+    printf '%s' ................................................
+    printf '%s' ................................................
+    printf '%s' ................................................
+} > word.txt
+LC_ALL=C tr '.#' '\000\377' < word.txt > word.gray
+LC_ALL=C tr '.#' '\000\000' < word.txt > blank.gray
+{
+    bytes 1a 45 df a3 93  42 82 88; printf matroska; bytes 42 87 81 04  42 85 81 02
+    bytes 18 53 80 67 01 ff ff ff ff ff ff ff
+    bytes 15 49 a9 66 87  2a d7 b1 83 0f 42 40
+    # One video track, V_UNCOMPRESSED, 48x16, ColourSpace Y800.
+    bytes 16 54 ae 6b ac  ae aa  d7 81 01  73 c5 81 01  83 81 01  86 8e; printf V_UNCOMPRESSED
+    bytes e0 8e  b0 81 30  ba 81 10  2e b5 24 84; printf Y800
+    for f in word:00 blank:01; do
+        bytes 1f 43 b6 75; size8 $((3 + 1 + 8 + 4 + 768))
+        bytes e7 81 "${f#*:}"
+        bytes a3; size8 772; bytes 81 00 00 80
+        cat "${f%:*}.gray"
+    done
+} > ocr.mkv
+for lang in eng jpn+eng none+eng; do
+    ffq -f matroska -i ocr.mkv -map 0:v:0 \
+        -vf "scale=w=iw*6:h=ih*6:flags=lanczos,ocr=language=$lang:whitelist=:psm=6,metadata=mode=print:key=lavfi.ocr.text:file=-" \
+        -fps_mode passthrough -c:v rawvideo -f null - > ocr.txt 2> ocr.err
+    text=$(grep -v '^frame:' ocr.txt | grep . | tr '\n' ' ')
+    [ "$text" = "lavfi.ocr.text=MENU lavfi.ocr.text= " ] && pass "menu text: read with $lang" ||
+        fail "menu text with $lang: '$text' $(tail -n 1 ocr.err)"
 done
 
 echo "work dir: $work"

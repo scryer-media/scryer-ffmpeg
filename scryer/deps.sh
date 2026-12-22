@@ -8,7 +8,7 @@
 # NAME is one of the libraries below; by default every one the platform
 # needs:
 #
-#   macos    svtav1 aom x265 x264 opus dav1d zimg
+#   macos    svtav1 aom x265 x264 opus dav1d zimg leptonica tesseract
 #   linux    the same, plus zlib nvcodec vulkan_headers libdrm libva libvpl
 #   windows  the same, plus zlib nvcodec vulkan_headers amf libvpl
 #
@@ -22,8 +22,8 @@
 # RUNPATH of PREFIX/lib so no loader configuration is needed where it runs:
 #
 #   container  zlib nvcodec vulkan_headers libdrm_shared libva libvpl
-#              svtav1 aom x265 x264 opus dav1d zimg gmmlib media_driver vpl_gpu_rt
-#              directx_headers mesa vulkan_loader
+#              svtav1 aom x265 x264 opus dav1d zimg leptonica tesseract gmmlib
+#              media_driver vpl_gpu_rt directx_headers mesa vulkan_loader
 #
 # The static standalone builds never take these paths. The libraries built
 # shared there (libdrm_shared, libva and the GPU user space) are compiled by
@@ -82,16 +82,17 @@ export SCRYER_DEPS_CONTAINER
 if [ "$container" = 1 ]; then
     [ "$platform" = linux ] || { echo "--container builds for linux only" >&2; exit 2; }
     [ $# -gt 0 ] || set -- zlib nvcodec vulkan_headers libdrm_shared libva libvpl \
-        svtav1 aom x265 x264 opus dav1d zimg gmmlib media_driver vpl_gpu_rt directx_headers mesa \
+        svtav1 aom x265 x264 opus dav1d zimg leptonica tesseract \
+        gmmlib media_driver vpl_gpu_rt directx_headers mesa \
         vulkan_loader
 fi
 defaults=0
 if [ $# -eq 0 ]; then
     defaults=1
     case "$platform" in
-        macos) set -- svtav1 aom x265 x264 opus dav1d zimg ;;
-        linux) set -- zlib nvcodec vulkan_headers libdrm libva libvpl svtav1 aom x265 x264 opus dav1d zimg ;;
-        windows) set -- zlib nvcodec vulkan_headers amf libvpl svtav1 aom x265 x264 opus dav1d zimg ;;
+        macos) set -- svtav1 aom x265 x264 opus dav1d zimg leptonica tesseract ;;
+        linux) set -- zlib nvcodec vulkan_headers libdrm libva libvpl svtav1 aom x265 x264 opus dav1d zimg leptonica tesseract ;;
+        windows) set -- zlib nvcodec vulkan_headers amf libvpl svtav1 aom x265 x264 opus dav1d zimg leptonica tesseract ;;
         *) echo "unknown platform: $platform" >&2; exit 2 ;;
     esac
 fi
@@ -437,6 +438,133 @@ build_zimg() {
     static_cxx_pc "$prefix/lib/pkgconfig/zimg.pc"
 }
 
+# Leptonica, the image library under Tesseract. It is handed pixels in
+# memory, so none of the image file formats is built: no zlib, PNG, JPEG,
+# TIFF, WebP, GIF or JPEG 2000 library is looked for.
+build_leptonica() {
+    need cmake leptonica && need ninja leptonica || return 1
+    s=$(src_of leptonica) || return 1
+    b="$build_root/leptonica"
+    # shellcheck disable=SC2046
+    cmake -S "$s" -B "$b" $(cmake_common) -DSW_BUILD=OFF -DBUILD_PROG=OFF \
+        -DENABLE_ZLIB=OFF -DENABLE_PNG=OFF -DENABLE_JPEG=OFF -DENABLE_TIFF=OFF \
+        -DENABLE_WEBP=OFF -DENABLE_GIF=OFF -DENABLE_OPENJPEG=OFF
+    cmake --build "$b" -j "$jobs"
+    cmake --install "$b"
+    # With MSVC's naming the library has its version in its name.
+    [ "$platform" != windows ] || cp "$b"/src/leptonica-*.lib "$prefix/lib/leptonica.lib"
+}
+
+# Tesseract, the library alone, with its LSTM engine: the fast language data
+# has nothing for the legacy one. No TIFF, libarchive, libcurl, OpenMP or
+# debug window, and no tuning for the build machine; its SIMD code is picked
+# at run time. The language data goes in a library beside it.
+build_tesseract() {
+    need cmake tesseract && need ninja tesseract || return 1
+    s=$(src_of tesseract) || return 1
+    b="$build_root/tesseract"
+    # Tesseract's errcode.h defines __attribute__ away for a compiler that
+    # does not define __GNUC__. clang-cl is one, and its own intrinsic headers
+    # need the attribute, so the name is defined as itself there, which
+    # errcode.h takes as already defined.
+    attribute=
+    [ "$platform" = windows ] && attribute=-DCMAKE_CXX_FLAGS_INIT=-D__attribute__=__attribute__
+    # shellcheck disable=SC2046
+    cmake -S "$s" -B "$b" $(cmake_common) ${attribute:+"$attribute"} \
+        "-DLeptonica_DIR=$(native_path "$prefix")/lib/cmake/leptonica" \
+        -DDISABLE_TIFF=ON -DDISABLE_ARCHIVE=ON -DDISABLE_CURL=ON -DOPENMP_BUILD=OFF \
+        -DGRAPHICS_DISABLED=ON -DDISABLED_LEGACY_ENGINE=ON -DENABLE_NATIVE=OFF \
+        -DBUILD_TRAINING_TOOLS=OFF -DBUILD_TESTS=OFF -DINSTALL_CONFIGS=OFF \
+        -DENABLE_CCACHE=OFF -DENABLE_PRECOMPILED_HEADERS=OFF -DENABLE_NINJA_POOL=OFF \
+        -DWIN32_MT_BUILD=ON
+    cmake --build "$b" -j "$jobs" --target libtesseract
+    mkdir -p "$prefix/include/tesseract" "$prefix/lib/pkgconfig"
+    cp "$s"/include/tesseract/*.h "$b/include/tesseract/version.h" "$prefix/include/tesseract/"
+    if [ "$platform" = windows ]; then
+        cp "$b"/tesseract[0-9]*.lib "$prefix/lib/tesseract.lib"
+    else
+        cp "$b/libtesseract.a" "$prefix/lib/"
+    fi
+    tessdata_library
+    case "$platform" in
+        macos) private=-lc++ ;;
+        linux) private="-lstdc++ -lpthread -lm" ;;
+        windows) private="-lws2_32 -luser32 -lgdi32" ;;
+    esac
+    # Its own .pc names every optional library's flags; this one names what
+    # was built.
+    cat > "$prefix/lib/pkgconfig/tesseract.pc" <<PC
+prefix=$prefix
+libdir=\${prefix}/lib
+includedir=\${prefix}/include
+
+Name: tesseract
+Description: Tesseract OCR with its language data
+Version: $(tr -d '\r\n' < "$s/VERSION")
+Libs: -L\${libdir} -lscryer_tessdata -ltesseract -lleptonica
+Libs.private: $private
+Cflags: -I\${includedir}
+PC
+    static_cxx_pc "$prefix/lib/pkgconfig/tesseract.pc"
+}
+
+# The language data tessdata/languages.txt lists, as a static library: an
+# assembly file that includes each file, and the function that hands them to
+# Tesseract. Compiled without link-time optimisation, as assembly has none.
+# On Windows by clang's gcc-style driver, as x264 is.
+tessdata_library() {
+    data=$(src_of tessdata_fast) || return 1
+    t="$build_root/tessdata"
+    rm -rf "$t"
+    mkdir -p "$t"
+    cc=${CC:-cc} cxx=${CXX:-c++} ar=${AR:-ar} ranlib=${RANLIB:-ranlib} out=libscryer_tessdata.a
+    flags="$CFLAGS_SECTIONS $CFLAGS_PATHS -O2"
+    if [ "$platform" = windows ]; then
+        cc=clang cxx=clang++ ar=llvm-ar ranlib=llvm-ranlib out=scryer_tessdata.lib
+        flags="-ffunction-sections -fdata-sections -fms-runtime-lib=static -O2"
+        flags="$flags -ffile-prefix-map=$(native_path "$src_dir")/= -ffile-prefix-map=$(native_path "$build_root")/="
+    fi
+    sum="shasum -a 256"
+    ! command -v sha256sum >/dev/null 2>&1 || sum=sha256sum
+    {
+        echo '#if defined(__APPLE__)'
+        echo '#define SYMBOL(name) _##name'
+        echo '.section __TEXT,__const'
+        echo '#elif defined(_WIN32)'
+        echo '#define SYMBOL(name) name'
+        echo '.section .rdata,"dr"'
+        echo '#else'
+        echo '#define SYMBOL(name) name'
+        echo '.section .note.GNU-stack,"",%progbits'
+        echo '.section .rodata,"a",%progbits'
+        echo '#endif'
+    } > "$t/data.S"
+    grep -v '^[[:space:]]*\(#\|$\)' "$here/tessdata/languages.txt" > "$t/languages"
+    while read -r code size sha256 _; do
+        f="$data/$code.traineddata"
+        [ -f "$f" ] || { echo "tessdata: no $f; run fetch.sh" >&2; return 1; }
+        got=$($sum < "$f" | cut -d' ' -f1)
+        [ "$got" = "$sha256" ] && [ "$(wc -c < "$f" | tr -d ' ')" = "$size" ] || {
+            echo "tessdata: $code.traineddata is $got, expected $sha256" >&2
+            return 1
+        }
+        echo ".globl SYMBOL(scryer_tessdata_$code)"
+        echo ".balign 16"
+        echo "SYMBOL(scryer_tessdata_$code):"
+        echo ".incbin \"$code.traineddata\""
+        echo "LANGUAGE($code, $size)" >> "$t/scryer_tessdata_table.h"
+    done < "$t/languages" >> "$t/data.S"
+    # shellcheck disable=SC2086
+    "$cc" $flags "-I$(native_path "$data")" "-Wa,-I$(native_path "$data")" -c "$(native_path "$t/data.S")" -o "$(native_path "$t/data.o")"
+    # shellcheck disable=SC2086
+    "$cxx" $flags -std=c++17 "-I$(native_path "$prefix")/include" "-I$(native_path "$t")" \
+        -c "$(native_path "$here/tessdata/scryer_tessdata.cpp")" -o "$(native_path "$t/scryer_tessdata.o")"
+    rm -f "$prefix/lib/$out"
+    "$ar" rc "$prefix/lib/$out" "$t/scryer_tessdata.o" "$t/data.o"
+    "$ranlib" "$prefix/lib/$out"
+    cp "$here/tessdata/scryer_tessdata.h" "$prefix/include/"
+}
+
 build_opus() {
     need cmake opus && need ninja opus || return 1
     s=$(src_of opus) || return 1
@@ -747,7 +875,7 @@ fi
 status=0
 for name in "$@"; do
     case "$name" in
-        svtav1|aom|x265|x264|opus|dav1d|zimg|zlib|nvcodec|vulkan_headers|amf|libdrm|libva|libvpl) ;;
+        svtav1|aom|x265|x264|opus|dav1d|zimg|leptonica|tesseract|zlib|nvcodec|vulkan_headers|amf|libdrm|libva|libvpl) ;;
         libdrm_shared|gmmlib|media_driver|vpl_gpu_rt|directx_headers|mesa|vulkan_loader) ;;
         *) echo "unknown library: $name" >&2; exit 2 ;;
     esac

@@ -19529,8 +19529,9 @@ It accepts the following options:
 
 @table @option
 @item datapath
-Set datapath to tesseract data. Default is to use whatever was
-set at installation.
+Set datapath to tesseract data. Default is the language data compiled into
+the binary when it was built with any, otherwise whatever was set at
+installation.
 
 @item language
 Set language, default is "eng".
@@ -19540,6 +19541,10 @@ Set character whitelist.
 
 @item blacklist
 Set character blacklist.
+
+@item psm
+Set Tesseract's page segmentation mode, by its number: 6 reads one block of
+text, 7 a single line. Default is -1, which leaves Tesseract's own default.
 @end table
 
 The filter exports recognized text as the frame metadata @code{lavfi.ocr.text}.
