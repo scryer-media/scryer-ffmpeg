@@ -3,7 +3,11 @@
 #   <name> <url> <tag> <commit> <platforms> <reason>
 #
 # fetch.sh clones each at its tag, or fetches the commit alone when the tag
-# is -, and fails unless the tree's commit is the one recorded here. Submodules are never fetched. Only these upstreams are
+# is -, and fails unless the tree's commit is the one recorded here. A
+# commit of sha256:<hash> is a release tarball: fetch.sh downloads the URL to
+# <src-dir>/<name>.tar.xz and fails unless that is its SHA-256. A platform of
+# <platform>-<machine> is fetched on that architecture (uname -m) only.
+# Submodules are never fetched. Only these upstreams are
 # used; there is no mirror, and the one package manager is Cargo, for the
 # crates mold's own Cargo.lock pins (the last section).
 
@@ -43,9 +47,11 @@ directx-headers https://github.com/microsoft/DirectX-Headers.git v1.721.2 6064ae
 mesa https://gitlab.freedesktop.org/mesa/mesa.git mesa-26.3.2 959338a325b2ef29977b68cd67fd34df39a97093 container AMD radeonsi VA-API driver and RADV Vulkan driver: VA-API and Vulkan video on AMD GPUs; d3d12 VA driver: VA-API under WSL2
 vulkan-loader https://github.com/KhronosGroup/Vulkan-Loader.git v1.4.369 bdeb6dc40fe4330a7dda0aa630a5b80c65c5f8f3 container Vulkan loader (libvulkan.so.1) ffmpeg opens at run time; it finds RADV, and NVIDIA's driver injected by its container toolkit. Same version as vulkan-headers
 
-# --- Build tools, run from the checkout and never installed ------------------
+# --- Build tools, never shipped ----------------------------------------------
 
 meson https://github.com/mesonbuild/meson.git 1.12.1 70598bb7825f0f804fb31ec2795de5e79e7692a0 all build tool for dav1d, libdrm and libva; run as python3 meson.py, not linked into anything
+
+nasm https://www.nasm.us/pub/nasm/releasebuilds/3.02/nasm-3.02.tar.xz 3.02 sha256:87336eba53b4acfe917424ab5d500d2b0054d9f5148d35c2273ccf2cfb712f0d macos-x86_64 assembler for the x86 code in ffmpeg and the codec libraries on Intel Macs, where Xcode has none; deps.sh builds it into the private prefix, and it is not linked into anything. The oldest any of them takes is 2.14 (SVT-AV1, aom, dav1d). Linux and Windows builds use their build image's
 
 # --- Linux toolchain, built by linux/toolchain.sh ----------------------------
 # Built from source on the glibc 2.28 base (linux/Dockerfile) and installed

@@ -48,13 +48,6 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # x86 assembly in ffmpeg and the codec libraries.
-      - name: Install nasm
-        if: matrix.machine == 'x86_64'
-        run: |
-          brew install nasm
-          nasm -v
-
       - name: Build tools
         run: |
           [ "$(uname -m)" = "${{ matrix.machine }}" ]

@@ -30,7 +30,7 @@
 # build.conf's <PLATFORM>_<ARCH>_WITHOUT drops externals on the machine's
 # architecture (uname -m) as --without does, and MACOS_<ARCH>_DEPLOYMENT_TARGET
 # is the oldest macOS the binary runs on. A macOS build is for the machine's
-# own architecture; x86_64 needs nasm. On Windows it runs in MSYS2's
+# own architecture; x86_64 takes the nasm deps.sh built. On Windows it runs in MSYS2's
 # bash with the UCRT64 tools (make, nasm, pkgconf), the MSVC x64 environment
 # imported (vcvars64: INCLUDE, LIB, and rc.exe on PATH) and clang, lld-link,
 # llvm-ar, llvm-nm and llvm-strip from the LLVM release build.conf's
@@ -91,6 +91,12 @@ if [ "$platform" = macos ]; then
     MACOSX_DEPLOYMENT_TARGET=$(conf "MACOS_${arch}_DEPLOYMENT_TARGET")
     [ -n "$MACOSX_DEPLOYMENT_TARGET" ] || { echo "build.conf has no MACOS_${arch}_DEPLOYMENT_TARGET" >&2; exit 1; }
     export MACOSX_DEPLOYMENT_TARGET
+    # The nasm deps.sh built, never the machine's own.
+    if [ "$arch" = X86_64 ]; then
+        [ -x "$deps_prefix/bin/nasm" ] || { echo "no nasm at $deps_prefix/bin; run deps.sh" >&2; exit 1; }
+        PATH="$deps_prefix/bin:$PATH"
+        export PATH
+    fi
 fi
 
 base_tag=$(conf BASE_TAG)
