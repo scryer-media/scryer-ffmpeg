@@ -3,10 +3,12 @@
 #
 #   scryer/release/stage.sh --target TARGET --binary FILE --configure FILE
 #                           --out DIR [--src-dir DIR]
+#   scryer/release/stage.sh --target macos-universal --arm64 DIR --x86_64 DIR
+#                           --out DIR
 #
-# TARGET is linux-x86_64, linux-aarch64, macos-aarch64 or windows-x86_64.
-# Run on the machine that built FILE, since it runs it once. DIR must be new
-# or empty and gets:
+# TARGET is linux-x86_64, linux-aarch64, macos-aarch64, macos-x86_64 or
+# windows-x86_64. Run on the machine that built FILE, since it runs it once.
+# DIR must be new or empty and gets:
 #
 #   ffmpeg (ffmpeg.exe)    the binary
 #   version.txt            the first line of its -version output
@@ -17,6 +19,11 @@
 #                          the platform builds with (sources.txt)
 #
 # --src-dir is where fetch.sh put the sources, default .build/deps/src.
+#
+# macos-universal is made on a Mac from the folders this script staged for
+# macos-aarch64 (--arm64) and macos-x86_64 (--x86_64): one binary holding both
+# unchanged, both configure command lines, and the sources and licences, which
+# must be the same in both.
 
 set -eu
 
@@ -26,6 +33,8 @@ src_dir="$root/.build/deps/src"
 target=
 binary=
 configure=
+arm64=
+x86_64=
 out=
 
 while [ $# -gt 0 ]; do
@@ -33,18 +42,27 @@ while [ $# -gt 0 ]; do
         --target) target=$2; shift 2 ;;
         --binary) binary=$2; shift 2 ;;
         --configure) configure=$2; shift 2 ;;
+        --arm64) arm64=$2; shift 2 ;;
+        --x86_64) x86_64=$2; shift 2 ;;
         --src-dir) src_dir=$2; shift 2 ;;
         --out) out=$2; shift 2 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
 done
-[ -n "$target" ] && [ -n "$binary" ] && [ -n "$configure" ] && [ -n "$out" ] || {
-    echo "usage: stage.sh --target TARGET --binary FILE --configure FILE --out DIR" >&2
-    exit 2
-}
+if [ "$target" = macos-universal ]; then
+    [ -n "$arm64" ] && [ -n "$x86_64" ] && [ -n "$out" ] || {
+        echo "usage: stage.sh --target macos-universal --arm64 DIR --x86_64 DIR --out DIR" >&2
+        exit 2
+    }
+else
+    [ -n "$target" ] && [ -n "$binary" ] && [ -n "$configure" ] && [ -n "$out" ] || {
+        echo "usage: stage.sh --target TARGET --binary FILE --configure FILE --out DIR" >&2
+        exit 2
+    }
+fi
 case "$target" in
     linux-x86_64|linux-aarch64) platform=linux; name=ffmpeg ;;
-    macos-aarch64) platform=macos; name=ffmpeg ;;
+    macos-aarch64|macos-x86_64|macos-universal) platform=macos; name=ffmpeg ;;
     windows-x86_64) platform=windows; name=ffmpeg.exe ;;
     *) echo "unknown target: $target" >&2; exit 2 ;;
 esac
@@ -52,6 +70,42 @@ if [ -d "$out" ] && [ -n "$(ls -A "$out")" ]; then
     echo "$out is not empty" >&2
     exit 1
 fi
+
+if [ "$target" = macos-universal ]; then
+    for f in "$name" version.txt scryer-configure.txt COPYING.GPLv3 SOURCE.txt; do
+        for d in "$arm64" "$x86_64"; do
+            [ -f "$d/$f" ] || { echo "$d/$f is missing" >&2; exit 1; }
+        done
+    done
+    # One commit, one set of sources: SOURCE.txt differs in its first line,
+    # which names the target, and nothing else does.
+    cmp "$arm64/version.txt" "$x86_64/version.txt"
+    diff -r "$arm64/licenses" "$x86_64/licenses"
+    mkdir -p "$out"
+    tail -n +2 "$arm64/SOURCE.txt" > "$out/SOURCE.txt.tmp"
+    tail -n +2 "$x86_64/SOURCE.txt" | cmp "$out/SOURCE.txt.tmp" -
+    { echo "Scryer ffmpeg, $target"; cat "$out/SOURCE.txt.tmp"; } > "$out/SOURCE.txt"
+    rm -f "$out/SOURCE.txt.tmp"
+
+    lipo -create "$arm64/$name" "$x86_64/$name" -output "$out/$name"
+    chmod 755 "$out/$name"
+    for a in arm64 x86_64; do
+        d=$arm64
+        [ "$a" = arm64 ] || d=$x86_64
+        lipo "$out/$name" -thin "$a" -output "$out/$name.$a"
+        cmp "$out/$name.$a" "$d/$name"
+        rm -f "$out/$name.$a"
+    done
+    for d in "$arm64" "$x86_64"; do cat "$d/scryer-configure.txt"; echo; done > "$out/scryer-configure.txt"
+    cp "$arm64/COPYING.GPLv3" "$out/COPYING.GPLv3"
+    cp -R "$arm64/licenses" "$out/licenses"
+    line=$("$out/$name" -version | head -n 1)
+    [ "$line" = "$(cat "$arm64/version.txt")" ] || { echo "unexpected version line: $line" >&2; exit 1; }
+    printf '%s\n' "$line" > "$out/version.txt"
+    echo "staged $target at $out: $line"
+    exit 0
+fi
+
 mkdir -p "$out/licenses"
 
 cp "$binary" "$out/$name"

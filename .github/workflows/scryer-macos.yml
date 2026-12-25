@@ -1,6 +1,9 @@
-# Builds Scryer ffmpeg for macOS arm64 from the recipe in scryer/: one binary
-# with the codec libraries linked static, built with the runner's Xcode
-# toolchain, then smoke tested and staged for a release.
+# Builds Scryer ffmpeg for macOS from the recipe in scryer/, on a runner of
+# each architecture: arm64 for macOS 26 or later and x86_64 for macOS 13 or
+# later (build.conf MACOS_<ARCH>_DEPLOYMENT_TARGET). Each is one binary with
+# the codec libraries linked static, built with the runner's Xcode toolchain,
+# then smoke tested and staged for a release. The universal job joins the two
+# into one binary.
 #
 # Sources are fetched once by scryer/fetch.sh, which checks every pinned
 # commit. scryer-release.yml calls this workflow for a version tag.
@@ -24,7 +27,20 @@ concurrency:
 
 jobs:
   standalone:
-    runs-on: macos-26
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: standalone
+            runner: macos-26
+            machine: arm64
+            target: macos-aarch64
+          - name: standalone (x86_64)
+            runner: macos-26-intel
+            machine: x86_64
+            target: macos-x86_64
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -32,9 +48,16 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # x86 assembly in ffmpeg and the codec libraries.
+      - name: Install nasm
+        if: matrix.machine == 'x86_64'
+        run: |
+          brew install nasm
+          nasm -v
+
       - name: Build tools
         run: |
-          [ "$(uname -m)" = arm64 ]
+          [ "$(uname -m)" = "${{ matrix.machine }}" ]
           for t in cc cmake ninja python3 pkg-config make; do
             command -v "$t" >/dev/null || { echo "the runner has no $t" >&2; exit 1; }
           done
@@ -46,19 +69,21 @@ jobs:
         run: sh scryer/fetch.sh --platform macos
 
       - name: Build the libraries and ffmpeg
+        shell: bash
         run: |
           jobs=$(sysctl -n hw.ncpu)
           sh scryer/deps.sh --platform macos --jobs "$jobs"
-          sh scryer/build.sh --platform macos --build-dir "$RUNNER_TEMP/ffmpeg" --jobs "$jobs"
+          sh scryer/build.sh --platform macos --build-dir "$RUNNER_TEMP/ffmpeg" --jobs "$jobs" 2>&1 |
+            tee "$RUNNER_TEMP/build.log"
+          # The linker's warning for an object compiled for a newer macOS
+          # than the binary's own.
+          if grep 'built for newer' "$RUNNER_TEMP/build.log"; then
+            echo "an object was built for a newer macOS than this build's target" >&2; exit 1
+          fi
 
-      - name: Check the linked libraries and the encoders
+      - name: Check the encoders and filters
         run: |
           ff="$RUNNER_TEMP/ffmpeg/ffmpeg"
-          otool -L "$ff"
-          # Only the system's libraries and frameworks.
-          if otool -L "$ff" | tail -n +2 | awk '{ print $1 }' | grep -Ev '^(/usr/lib/|/System/Library/)'; then
-            echo "the binary needs a library that is not part of macOS" >&2; exit 1
-          fi
           encoders=$("$ff" -hide_banner -encoders)
           echo "$encoders"
           for e in libsvtav1 libaom-av1 libx265 libx264 libopus ac3 eac3 hevc_videotoolbox h264_videotoolbox; do
@@ -86,13 +111,51 @@ jobs:
 
       - name: Stage the release files
         run: |
-          sh scryer/release/stage.sh --target macos-aarch64 \
+          sh scryer/release/stage.sh --target ${{ matrix.target }} \
             --binary "$RUNNER_TEMP/ffmpeg/ffmpeg" \
             --configure "$RUNNER_TEMP/ffmpeg/scryer-configure.txt" \
             --out "$RUNNER_TEMP/staged"
 
+      - name: Check the architecture, oldest macOS and linked libraries
+        run: sh scryer/release/check-macos.sh --target ${{ matrix.target }} "$RUNNER_TEMP/staged"
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: scryer-ffmpeg-staged-macos-aarch64
+          name: scryer-ffmpeg-staged-${{ matrix.target }}
           path: ${{ runner.temp }}/staged/
+          if-no-files-found: error
+
+  # Both binaries go in unchanged, each already smoke tested on its own
+  # architecture; the x86_64 one runs here once more from the joined file.
+  universal:
+    needs: standalone
+    runs-on: macos-26-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: scryer-ffmpeg-staged-macos-*
+          path: ${{ runner.temp }}/staged
+
+      - name: Join and stage the two builds
+        run: |
+          sh scryer/release/stage.sh --target macos-universal \
+            --arm64 "$RUNNER_TEMP/staged/scryer-ffmpeg-staged-macos-aarch64" \
+            --x86_64 "$RUNNER_TEMP/staged/scryer-ffmpeg-staged-macos-x86_64" \
+            --out "$RUNNER_TEMP/universal"
+
+      - name: Check the architectures, oldest macOS and linked libraries
+        run: sh scryer/release/check-macos.sh --target macos-universal "$RUNNER_TEMP/universal"
+
+      - name: Smoke test
+        run: sh scryer/smoke.sh "$RUNNER_TEMP/universal/ffmpeg" "$RUNNER_TEMP/smoke"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scryer-ffmpeg-staged-macos-universal
+          path: ${{ runner.temp }}/universal/
           if-no-files-found: error
