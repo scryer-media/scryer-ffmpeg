@@ -26,9 +26,11 @@
 #             at DIR. The standalone builds pass none.
 # This script fetches and builds no dependency; fetch.sh and deps.sh do.
 #
-# Runs on macOS (arm64), Linux (x86_64 and aarch64) and Windows (x86_64).
+# Runs on macOS (arm64 and x86_64), Linux (x86_64 and aarch64) and Windows (x86_64).
 # build.conf's <PLATFORM>_<ARCH>_WITHOUT drops externals on the machine's
-# architecture (uname -m) as --without does. On Windows it runs in MSYS2's
+# architecture (uname -m) as --without does, and MACOS_<ARCH>_DEPLOYMENT_TARGET
+# is the oldest macOS the binary runs on. A macOS build is for the machine's
+# own architecture; x86_64 needs nasm. On Windows it runs in MSYS2's
 # bash with the UCRT64 tools (make, nasm, pkgconf), the MSVC x64 environment
 # imported (vcvars64: INCLUDE, LIB, and rc.exe on PATH) and clang, lld-link,
 # llvm-ar, llvm-nm and llvm-strip from the LLVM release build.conf's
@@ -83,6 +85,13 @@ upper=$(echo "$platform" | tr '[:lower:]' '[:upper:]')
 # The externals build.conf leaves out on this machine's architecture.
 arch=$(uname -m | tr '[:lower:]' '[:upper:]')
 without="$without $(conf "${upper}_${arch}_WITHOUT")"
+# The oldest macOS this architecture's build runs on, as deps.sh set it for
+# the libraries. The compiler and linker read it from the environment.
+if [ "$platform" = macos ]; then
+    MACOSX_DEPLOYMENT_TARGET=$(conf "MACOS_${arch}_DEPLOYMENT_TARGET")
+    [ -n "$MACOSX_DEPLOYMENT_TARGET" ] || { echo "build.conf has no MACOS_${arch}_DEPLOYMENT_TARGET" >&2; exit 1; }
+    export MACOSX_DEPLOYMENT_TARGET
+fi
 
 base_tag=$(conf BASE_TAG)
 base_commit=$(conf BASE_COMMIT)
@@ -214,6 +223,7 @@ fi
 
 record=$(
     echo "# base $base_tag $base_commit, platform $platform"
+    [ "$platform" != macos ] || echo "MACOSX_DEPLOYMENT_TARGET=$MACOSX_DEPLOYMENT_TARGET \\"
     echo "PKG_CONFIG_LIBDIR=$PKG_CONFIG_LIBDIR CPATH=$CPATH LIBRARY_PATH=$LIBRARY_PATH \\"
     echo "$src/configure \\"
     for a in "$@"; do echo "    $a \\"; done

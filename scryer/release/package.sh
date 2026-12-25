@@ -4,8 +4,9 @@
 #   scryer/release/package.sh --tag TAG --commit COMMIT --staged DIR --out DIR
 #                             [--target TARGET]...
 #
-# DIR/TARGET is what stage.sh wrote for each target, by default all four:
-# linux-x86_64, linux-aarch64, macos-aarch64 and windows-x86_64. TAG is the
+# DIR/TARGET is what stage.sh wrote for each target, by default all six:
+# linux-x86_64, linux-aarch64, macos-aarch64, windows-x86_64, macos-x86_64 and
+# macos-universal, which holds both macOS builds in one binary. TAG is the
 # release tag, n<base>-scryer.<n>; the version is the tag without its n.
 # Every staged binary must report the tag as its version, so a release is
 # never packaged from a build of another commit.
@@ -46,7 +47,7 @@ done
     echo "usage: package.sh --tag TAG --commit COMMIT --staged DIR --out DIR" >&2
     exit 2
 }
-[ -n "$targets" ] || targets="linux-x86_64 linux-aarch64 macos-aarch64 windows-x86_64"
+[ -n "$targets" ] || targets="linux-x86_64 linux-aarch64 macos-aarch64 windows-x86_64 macos-x86_64 macos-universal"
 
 if ! printf '%s\n' "$tag" | grep -Eq '^n[0-9]+(\.[0-9]+)*-scryer\.[0-9]+$'; then
     echo "tag $tag is not n<base>-scryer.<n>" >&2
@@ -81,6 +82,8 @@ for target in $targets; do
         linux-x86_64) os=linux arch=x86_64 name=ffmpeg libc=glibc libc_min=2.28 ;;
         linux-aarch64) os=linux arch=aarch64 name=ffmpeg libc=glibc libc_min=2.28 ;;
         macos-aarch64) os=macos arch=aarch64 name=ffmpeg libc='' libc_min='' ;;
+        macos-x86_64) os=macos arch=x86_64 name=ffmpeg libc='' libc_min='' ;;
+        macos-universal) os=macos arch=universal name=ffmpeg libc='' libc_min='' ;;
         windows-x86_64) os=windows arch=x86_64 name=ffmpeg.exe libc='' libc_min='' ;;
         *) echo "unknown target: $target" >&2; exit 2 ;;
     esac

@@ -74,7 +74,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir "$RUNNER_TEMP/staged"
-          targets=(linux-x86_64 linux-aarch64 macos-aarch64 windows-x86_64)
+          targets=(linux-x86_64 linux-aarch64 macos-aarch64 windows-x86_64 macos-x86_64 macos-universal)
           args=()
           for target in "${targets[@]}"; do
             mv "$RUNNER_TEMP/artifacts/scryer-ffmpeg-staged-$target" "$RUNNER_TEMP/staged/$target"
@@ -94,7 +94,7 @@ jobs:
         run: |
           set -euo pipefail
           files=(*)
-          test "${#files[@]}" -eq 9
+          test "${#files[@]}" -eq 13
           for file in "${files[@]}"; do test -s "$file"; done
           sha256sum -- "${files[@]}" > scryer-ffmpeg-checksums.txt
           sha256sum -- * > "$RUNNER_TEMP/subjects"
@@ -149,7 +149,7 @@ jobs:
         run: |
           set -euo pipefail
           files=(*)
-          test "${#files[@]}" -eq 10
+          test "${#files[@]}" -eq 14
           sha256sum -- "${files[@]}" | diff -u <(base64 -d <<< "$SUBJECTS") -
           sha256sum --strict -c scryer-ffmpeg-checksums.txt
           slsa-verifier verify-artifact "${files[@]}" \

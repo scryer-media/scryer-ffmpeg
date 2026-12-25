@@ -38,7 +38,9 @@
 # dav1d, libdrm and libva build with meson, run from its pinned checkout
 # (sources.txt) with the host's python3; it is never installed.
 #
-# Runs on macOS (arm64), Linux (x86_64 and aarch64) and Windows (x86_64). On
+# Runs on macOS (arm64 and x86_64), Linux (x86_64 and aarch64) and Windows
+# (x86_64), and builds for the machine's own architecture. On macOS every
+# library is compiled for build.conf's MACOS_<ARCH>_DEPLOYMENT_TARGET. On
 # Windows it runs in MSYS2's bash with the UCRT64 tools (cmake, ninja, nasm,
 # python3, make), the MSVC x64 environment imported (vcvars64: INCLUDE and
 # LIB) and clang-cl, lld-link and llvm-lib from the LLVM release build.conf's
@@ -121,6 +123,17 @@ if [ "$defaults" = 1 ]; then
         shift
         case "$skip" in *" $name "*) ;; *) set -- "$@" "$name" ;; esac
     done
+fi
+# The oldest macOS this architecture's build runs on. The compiler, CMake,
+# meson and x264's configure all take it from the environment. A call to
+# something newer than it, without a check at run time, is an error, as
+# ffmpeg's configure makes it for ffmpeg.
+if [ "$platform" = macos ]; then
+    target_key="$(uname -m | tr '[:lower:]' '[:upper:]')_DEPLOYMENT_TARGET"
+    MACOSX_DEPLOYMENT_TARGET=$(conf "$target_key")
+    [ -n "$MACOSX_DEPLOYMENT_TARGET" ] || { echo "build.conf has no MACOS_$target_key" >&2; exit 1; }
+    export MACOSX_DEPLOYMENT_TARGET
+    CFLAGS_SECTIONS="$CFLAGS_SECTIONS -Werror=partial-availability"
 fi
 # Link-time optimisation, when build.conf sets it for the platform: the
 # libraries are compiled to bitcode and optimised with ffmpeg at its link.
