@@ -8,9 +8,10 @@
 # NAME is one of the libraries below; by default every one the platform
 # needs:
 #
-#   macos    svtav1 aom x265 x264 opus dav1d zimg leptonica tesseract
-#   linux    the same, plus zlib nvcodec vulkan_headers libdrm libva libvpl
-#   windows  the same, plus zlib nvcodec vulkan_headers amf libvpl
+#   macos    svtav1 aom x265 x264 opus dav1d zimg leptonica tesseract, and on
+#            x86_64 nasm first: the assembler, for the build only
+#   linux    the same libraries, plus zlib nvcodec vulkan_headers libdrm libva libvpl
+#   windows  the same libraries, plus zlib nvcodec vulkan_headers amf libvpl
 #
 # less any build.conf leaves out on the machine's architecture
 # (<PLATFORM>_<ARCH>_WITHOUT; libvpl on Linux aarch64). The --container set
@@ -37,6 +38,10 @@
 #
 # dav1d, libdrm and libva build with meson, run from its pinned checkout
 # (sources.txt) with the host's python3; it is never installed.
+#
+# macOS on x86_64 has no nasm: it is built from its pinned release tarball
+# into PREFIX/bin, which goes first on PATH here and in build.sh. The build
+# machine's own nasm, if it has one, is never used there.
 #
 # Runs on macOS (arm64 and x86_64), Linux (x86_64 and aarch64) and Windows
 # (x86_64), and builds for the machine's own architecture. On macOS every
@@ -92,7 +97,9 @@ defaults=0
 if [ $# -eq 0 ]; then
     defaults=1
     case "$platform" in
-        macos) set -- svtav1 aom x265 x264 opus dav1d zimg leptonica tesseract ;;
+        macos)
+            set -- svtav1 aom x265 x264 opus dav1d zimg leptonica tesseract
+            [ "$(uname -m)" != x86_64 ] || set -- nasm "$@" ;;
         linux) set -- zlib nvcodec vulkan_headers libdrm libva libvpl svtav1 aom x265 x264 opus dav1d zimg leptonica tesseract ;;
         windows) set -- zlib nvcodec vulkan_headers amf libvpl svtav1 aom x265 x264 opus dav1d zimg leptonica tesseract ;;
         *) echo "unknown platform: $platform" >&2; exit 2 ;;
@@ -101,6 +108,12 @@ fi
 [ -n "$jobs" ] || jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
 
 mkdir -p "$prefix" "$build_root"
+
+# The nasm built below, on the one machine that builds it.
+if [ "$platform" = macos ] && [ "$(uname -m)" = x86_64 ]; then
+    PATH="$prefix/bin:$PATH"
+    export PATH
+fi
 
 # Every library: release, static, unused sections removable at link time.
 CFLAGS_SECTIONS="-ffunction-sections -fdata-sections"
@@ -282,6 +295,23 @@ static_cxx_pc() {
     sed -e 's/-lstdc++/-Wl,-Bstatic -lstdc++ -Wl,-Bdynamic/' \
         -e 's/ -lgcc_s//g' "$1" > "$1.tmp"
     mv "$1.tmp" "$1"
+}
+
+# nasm, the assembler alone, for the machine that runs the build: none of the
+# libraries' flags. It is compiled with its bundled zlib, not one it finds.
+build_nasm() {
+    need make nasm || return 1
+    f="$src_dir/nasm.tar.xz"
+    [ -f "$f" ] || { echo "nasm: no source at $f; run fetch.sh" >&2; return 1; }
+    unset CFLAGS CXXFLAGS LDFLAGS
+    b="$build_root/nasm"
+    rm -rf "$b"
+    mkdir -p "$b" "$prefix/bin"
+    tar -xJf "$f" -C "$b" --strip-components 1
+    (cd "$b" && ./configure --without-zlib)
+    make -C "$b" -j "$jobs" nasm
+    cp "$b/nasm" "$prefix/bin/nasm"
+    "$prefix/bin/nasm" -v
 }
 
 build_svtav1() {
@@ -888,7 +918,7 @@ fi
 status=0
 for name in "$@"; do
     case "$name" in
-        svtav1|aom|x265|x264|opus|dav1d|zimg|leptonica|tesseract|zlib|nvcodec|vulkan_headers|amf|libdrm|libva|libvpl) ;;
+        nasm|svtav1|aom|x265|x264|opus|dav1d|zimg|leptonica|tesseract|zlib|nvcodec|vulkan_headers|amf|libdrm|libva|libvpl) ;;
         libdrm_shared|gmmlib|media_driver|vpl_gpu_rt|directx_headers|mesa|vulkan_loader) ;;
         *) echo "unknown library: $name" >&2; exit 2 ;;
     esac
