@@ -7,8 +7,10 @@
 # in DIR must hold exactly TARGET's architectures; each architecture must be
 # built for exactly the oldest macOS build.conf names for it
 # (MACOS_<ARCH>_DEPLOYMENT_TARGET) and link only libraries and frameworks
-# that are part of macOS. DIR must hold at least one. Needs Xcode's lipo,
-# vtool and otool.
+# that are part of macOS. arm64 code must also have a valid signature, which
+# macOS requires before it runs any; the linker signs it ad hoc, and leaves
+# x86_64 unsigned. DIR must hold at least one. Needs Xcode's lipo, vtool and
+# otool, and codesign.
 
 set -eu
 
@@ -50,6 +52,8 @@ while IFS= read -r f; do
         build=$(vtool -arch "$a" -show-build "$f")
         got=$(printf '%s\n' "$build" | awk '$1 == "platform" { p = $2 } $1 == "minos" { print p, $2 }')
         [ "$got" = "MACOS $minos" ] || fail "$f ($a): built for '$got', not MACOS $minos"
+        [ "$a" != arm64 ] || codesign --verify --strict --arch "$a" "$f" ||
+            fail "$f ($a): no valid code signature"
         # otool names the file on its first line, then one library a line.
         libs=$(otool -arch "$a" -L "$f" | tail -n +2)
         [ -n "$libs" ] || fail "$f ($a): otool lists no library"
